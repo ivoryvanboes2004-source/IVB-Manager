@@ -325,8 +325,20 @@ async function render() {
     if (route === "registreer") { $("#view").innerHTML = await views.registreer(); bindReg(); return; }
     $("#view").innerHTML = await views.login(); bindLogin(); return;
   }
-  $$("#nav a").forEach((a) => a.classList.toggle("on", a.getAttribute("href") === "#/" + route));
-  $("#userinfo").innerHTML = `<span class="chip"><span class="dot"></span>${esc(me.user && me.user.email || "")}</span> <button class="sec" id="b-out">Uitloggen</button>${me.tenant_desc ? `<span class="mut c-tenantsub">${esc(me.tenant_desc)}</span>` : ""}`;
+  $$("#nav a, .c-nav a").forEach((a) => a.classList.toggle("on", a.getAttribute("href") === "#/" + route));
+  $("#userinfo").innerHTML = `
+    <div class="c-user">
+      <span class="c-avatar">${esc((me.user && me.user.email || "u")[0].toUpperCase())}</span>
+      <span class="c-user__meta">
+        <span class="c-user__mail">${esc(me.user && me.user.email || "")}</span>
+        ${me.tenant_name ? `<span class="c-user__plan">${esc(me.tenant_name)}</span>` : ""}
+      </span>
+      <button class="c-iconbtn" id="b-out" title="Uitloggen" aria-label="Uitloggen">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 12H5"/><path d="M9 8l-4 4 4 4"/><path d="M13 4h5v16h-5"/></svg>
+      </button>
+    </div>
+    ${me.tenant_desc ? `<div class="c-tenantsub">${esc(me.tenant_desc)}</div>` : ""}
+  `;
   $("#b-out").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); me = null; csrf = ""; location.hash = "#/login"; render(); };
   const v = views[route] || views.servers;
   $("#view").innerHTML = `<div class="card center">Laden…</div>`;

@@ -670,6 +670,81 @@ footer.appfoot{color:var(--mut-2);font-size:12px;text-align:center;padding:20px 
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
   html{scroll-behavior:auto}
+}\n
+/* ============================================================
+   § 100 · SHELL-LAYOUT — icon-sidebar (UI 3.1)
+   ============================================================ */
+.c-shell{display:flex;min-height:100vh}
+.c-sidebar{
+  position:sticky;top:0;height:100vh;width:246px;flex:0 0 246px;
+  display:flex;flex-direction:column;gap:18px;padding:18px 14px;
+  background:linear-gradient(180deg,rgba(13,19,42,.92),rgba(8,12,29,.96));
+  border-right:1px solid var(--line);
+  backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur);
+  z-index:50;
 }
+.c-brand{display:flex;align-items:center;gap:11px;padding:6px 8px;text-decoration:none;color:var(--ink)}
+.c-brand__mark{
+  width:38px;height:38px;border-radius:12px;display:grid;place-items:center;color:#fff;
+  background:var(--grad-acc);box-shadow:var(--glow-acc), inset 0 1px 0 rgba(255,255,255,.28);
+}
+.c-brand__name{font-size:15px;letter-spacing:.2px}
+.c-brand__name strong{font-weight:800}
+.c-nav{display:flex;flex-direction:column;gap:4px;flex:1}
+.c-nav__item{
+  display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:11px;
+  color:var(--mut);text-decoration:none;font-weight:600;font-size:13.8px;
+  transition:background var(--t) var(--ease),color var(--t),box-shadow var(--t);
+  position:relative;
+}
+.c-nav__item:hover{color:var(--ink);background:rgba(255,255,255,.055)}
+.c-nav__item.on{
+  color:var(--ink);background:var(--grad-acc-soft);
+  box-shadow:inset 0 0 0 1px rgba(91,140,255,.32), 0 6px 18px -12px rgba(91,140,255,.55);
+}
+.c-nav__item.on::before{
+  content:"";position:absolute;left:-14px;top:24%;bottom:24%;width:3px;border-radius:99px;
+  background:var(--grad-acc);box-shadow:0 0 12px rgba(91,140,255,.7);
+}
+.c-nav__ico{
+  width:32px;height:32px;flex:0 0 32px;border-radius:9px;display:grid;place-items:center;
+  color:var(--mut);background:rgba(255,255,255,.035);border:1px solid transparent;
+  transition:color var(--t),background var(--t),box-shadow var(--t);
+}
+.c-nav__item:hover .c-nav__ico{color:var(--ink);background:rgba(255,255,255,.07)}
+.c-nav__item.on .c-nav__ico{
+  color:#fff;background:var(--grad-acc);
+  box-shadow:var(--glow-acc), inset 0 1px 0 rgba(255,255,255,.3);
+}
+.c-nav__txt{white-space:nowrap}
+.c-sidebar__foot{border-top:1px solid var(--line);padding-top:14px;display:flex;flex-direction:column;gap:10px}
+.c-user{display:flex;align-items:center;gap:10px;min-width:0}
+.c-user__meta{display:flex;flex-direction:column;min-width:0;gap:1px}
+.c-user__mail{font-size:12.6px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c-user__plan{font-size:11px;color:var(--mut)}
+.c-tenantsub{font-size:11px;color:var(--mut-2);line-height:1.45}
+.c-iconbtn{
+  width:34px;height:34px;margin-left:auto;flex:0 0 34px;border-radius:10px;
+  display:grid;place-items:center;color:var(--mut);background:rgba(255,255,255,.04);
+  border:1px solid var(--line);cursor:pointer;
+  transition:color var(--t),background var(--t),box-shadow var(--t),transform var(--t);
+}
+.c-iconbtn:hover{color:#fff;background:var(--acc-soft);box-shadow:var(--ring)}
+.c-main{flex:1;min-width:0;padding:26px 30px 20px}
+.c-main>#view{max-width:1180px;margin:0 auto}
+.c-version{max-width:1180px;margin:18px auto 0;color:var(--mut-2);font-size:11.5px;letter-spacing:.4px;text-align:center}
+@media (max-width:980px){
+  .c-shell{flex-direction:column}
+  .c-sidebar{position:static;height:auto;width:auto;flex:none;flex-direction:row;align-items:center;padding:10px 12px;gap:10px}
+  .c-brand__name{display:none}
+  .c-nav{flex-direction:row;overflow-x:auto;gap:6px}
+  .c-nav__item.on::before{display:none}
+  .c-nav__txt{font-size:12.6px}
+  .c-nav__ico{width:28px;height:28px;flex:0 0 28px}
+  .c-sidebar__foot{border-top:0;padding-top:0;margin-left:auto}
+  .c-tenantsub{display:none}
+  .c-main{padding:18px 16px 16px}
+}
+@media (prefers-reduced-motion:reduce){.c-shell,.c-sidebar,.c-nav__item,.c-nav__ico,.c-iconbtn{transition:none}}
 
 /* IVB-DESIGN-SYSTEM-v3 */

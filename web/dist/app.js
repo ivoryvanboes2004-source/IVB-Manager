@@ -48,11 +48,10 @@ views.login = async () => `
   <div class="auth-brand">
     <div class="auth-logo">${LOGO} IVB Manager</div>
     <h1>Jouw hosting.<br><em>Professioneel geregeld.</em></h1>
-    <p class="sub">Beheer je Proxmox-cluster, provision VPS'en en verkoop hosting — vanaf één strak dashboard.</p>
+    <p class="sub">Beheer je Proxmox-cluster vanaf één strak dashboard.</p>
     <div class="feats">
-      <div class="feat"><div class="ico">🖥️</div><div><b>Proxmox-integratie</b><p>Realtime sync, power-acties en provisioning per cluster-member.</p></div></div>
-      <div class="feat"><div class="ico">🔐</div><div><b>Solid beveiligd</b><p>PBKDF2-hashing, secrets-sealing en CSRF-bescherming standaard aan.</p></div></div>
-      <div class="feat"><div class="ico">⚡</div><div><b>REST-API</b><p>Koppel je facturatie of automatisering via Bearer-keys.</p></div></div>
+      <div class="feat"><div class="ico">🖥️</div><div><b>Proxmox-koppeling</b><p>VM's, power-acties en sync per cluster-member.</p></div></div>
+      <div class="feat"><div class="ico">⚡</div><div><b>REST-API</b><p>Koppel je eigen automatisering.</p></div></div>
     </div>
   </div>
   <div class="auth-form">
@@ -76,11 +75,11 @@ views.registreer = async () => `
   <div class="auth-brand">
     <div class="auth-logo">${LOGO} IVB Manager</div>
     <h1>Start in <em>2 minuten.</em></h1>
-    <p class="sub">Maak je account, activeer je licentiesleutel en koppel je eerste Proxmox-node.</p>
+    <p class="sub">Account → licentie → node koppelen.</p>
     <div class="feats">
-      <div class="feat"><div class="ico">1️⃣</div><div><b>Account aanmaken</b><p>Gratis, direct toegang tot het volledige panel.</p></div></div>
-      <div class="feat"><div class="ico">2️⃣</div><div><b>Licentie activeren</b><p>€2,50 per node per maand — maandelijks opzegbaar.</p></div></div>
-      <div class="feat"><div class="ico">3️⃣</div><div><b>Node koppelen</b><p>Proxmox-token invullen en je VM's verschijnen vanzelf.</p></div></div>
+      <div class="feat"><div class="ico">1️⃣</div><div><b>Account aanmaken</b><p>Direct toegang tot het panel.</p></div></div>
+      <div class="feat"><div class="ico">2️⃣</div><div><b>Licentie activeren</b><p>€2,50 per node per maand.</p></div></div>
+      <div class="feat"><div class="ico">3️⃣</div><div><b>Node koppelen</b><p>Proxmox-token invullen en sync draait.</p></div></div>
     </div>
   </div>
   <div class="auth-form">
@@ -104,86 +103,115 @@ views.registreer = async () => `
 views.servers = async () => {
   const d = await api("/api/servers");
   const s = d.servers || [];
-  const run = s.filter((x) => x.status === "running").length;
+  const st = (x) => x.Status || x.status || "unknown";
+  const run = s.filter((x) => st(x) === "running").length;
+  const stop = s.filter((x) => st(x) === "stopped").length;
   return `
-<h1>Servers <span class="mut">(${s.length})</span></h1>
-<div class="card"><div class="row">
-  <span class="stat"><b>${run}</b>running</span>
-  <span class="stat"><b>${s.length - run}</b>gestopt/overig</span>
-  <div class="grow"></div>
+<div class="pagehead">
+  <div><h1>Servers</h1><p class="ph-sub">Alle VM's in je cluster</p></div>
   <button class="sec" id="b-sync">⟳ Sync nu</button>
-</div></div>
-<div class="card" style="padding:0"><table>
-<thead><tr><th>VMID</th><th>Naam</th><th>Node</th><th>Status</th><th>Acties</th></tr></thead>
+</div>
+<div class="statrow">
+  <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🖥️</span><span class="gs-lab">Totaal</span></div><b>${s.length}</b></div>
+  <div class="glass-stat okglow"><div class="gs-top"><span class="gs-ico">●</span><span class="gs-lab">Running</span></div><b>${run}</b></div>
+  <div class="glass-stat warnglow"><div class="gs-top"><span class="gs-ico">○</span><span class="gs-lab">Gestopt</span></div><b>${stop}</b></div>
+</div>
+<div class="card nopad"><div class="tscroll"><table>
+<thead><tr><th>VMID</th><th>Naam</th><th>Node</th><th>Status</th><th class="th-act">Power</th></tr></thead>
 <tbody>${s.map((x) => `
 <tr data-id="${x.id}">
   <td class="mono">${x.vmid}</td>
-  <td>${esc(x.name)}</td>
+  <td class="tdname">${esc(x.name)}</td>
   <td class="mut">${esc(x.pve_member || ("node " + x.node_id))}</td>
-  <td>${pill(x.Status)}</td>
+  <td>${pill(st(x))}</td>
   <td class="actions">
-    <button class="sec" data-act="start">▶ start</button>
-    <button class="sec" data-act="stop">■ stop</button>
-    <button class="sec" data-act="reboot">⟳ reboot</button>
-    <button class="warn" data-act="shutdown">⏻ shutdown</button>
+    <button class="mini" data-act="start" title="Start">▶</button>
+    <button class="mini" data-act="stop" title="Stop">■</button>
+    <button class="mini" data-act="reboot" title="Reboot">⟳</button>
+    <button class="mini warnm" data-act="shutdown" title="Shutdown">⏻</button>
   </td>
-</tr>`).join("")}</tbody></table></div>`;
+</tr>`).join("") || `<tr><td colspan="5" class="empty">Geen servers — koppel een node en sync</td></tr>`}</tbody></table></div></div>`;
 };
 
 views.nodes = async () => {
   const d = await api("/api/nodes");
   const n = d.nodes || [];
   return `
-<h1>Nodes</h1>
+<div class="pagehead"><div><h1>Nodes</h1><p class="ph-sub">Proxmox- en BMC-koppelingen</p></div></div>
 <div class="card">
-  <h2>Node koppelen</h2>
+  <h2>＋ Node koppelen</h2>
   <form id="f-node" class="grid">
     <div><label>Naam</label><input name="name" required placeholder="pve03"></div>
     <div><label>Host (ip:8006)</label><input name="host" required placeholder="10.0.0.5:8006"></div>
-    <div><label>Token ID (PVE)</label><input name="token_id" placeholder="root@pam!nodelane"></div>
+    <div><label>Token ID (PVE)</label><input name="token_id" placeholder="root@pam!ivbmanager"></div>
     <div><label>Token Secret (PVE)</label><input name="secret" type="password" autocomplete="off"></div>
-    <div style="grid-column:1/3"><button>Node toevoegen</button>
-    <span class="mut" style="margin-left:10px">Voor BMC/IPMI: geef bmc_user + bmc_pass (BMC moet privé-IP/DNS zijn)</span></div>
+    <div class="span2"><button>＋ Node toevoegen</button>
+    <span class="hint">🔒 Voor BMC/IPMI: geef bmc_user + bmc_pass (alleen privé-IP's; publieke BMC's worden geweigerd)</span></div>
   </form>
 </div>
-<div class="card" style="padding:0"><table>
-<thead><tr><th>Naam</th><th>Type</th><th>Host</th><th>Status</th><th>Versions</th><th>Laatste sync</th></tr></thead>
+<div class="card nopad"><div class="tscroll"><table>
+<thead><tr><th>Naam</th><th>Type</th><th>Host</th><th>Status</th><th>PVE-versie</th><th>Laatste sync</th></tr></thead>
 <tbody>${n.map((x) => `
-<tr><td>${esc(x.name)}</td><td class="mut">${esc(x.node_type)}</td><td class="mono">${esc(x.host)}</td>
-<td>${pill(x.status)}</td><td class="mono">${esc(x.pve_version || "—")}</td><td class="mono">${esc(x.last_sync || "—")}</td></tr>`).join("")}</tbody></table></div>`;
+<tr><td class="tdname">${esc(x.name)}</td><td><span class="typechip">${esc(x.node_type)}</span></td><td class="mono">${esc(x.host)}</td>
+<td>${pill(x.status)}</td><td class="mono">${esc(x.pve_version || "—")}</td><td class="mono mut">${esc(x.last_sync || "nog niet")}</td></tr>`).join("") || `<tr><td colspan="6" class="empty">Nog geen nodes gekoppeld</td></tr>`}</tbody></table></div></div>`;
 };
 
 views.licentie = async () => {
   const t = await api("/api/license/status").catch((e) => ({ error: e.message }));
+  const active = (t.status === "active");
   return `
-<h1>Licentie</h1>
-<div class="card"><div class="kv">
-  <div class="mut">Status</div><div>${pill(t.status || "onbekend")}</div>
-  <div class="mut">Nodes in gebruik</div><div>${esc(t.nodes_in_use ?? "—")}${t.nodes_limit ? " / " + esc(t.nodes_limit) : " (onbeperkt)"}</div>
-</div></div>
+<div class="pagehead"><div><h1>Licentie</h1><p class="ph-sub">Je IVB Manager-abonnement</p></div></div>
+<div class="statrow">
+  <div class="glass-stat ${active ? "okglow" : "warnglow"}"><div class="gs-top"><span class="gs-ico">📄</span><span class="gs-lab">Status</span></div><b style="font-size:20px">${esc(t.status || "onbekend")}</b></div>
+  <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🖧</span><span class="gs-lab">Nodes in gebruik</span></div><b>${esc(t.nodes_in_use ?? "—")}</b><span class="gs-foot">${t.nodes_limit ? "limiet " + esc(t.nodes_limit) : "onbeperkt"}</span></div>
+  <div class="glass-stat"><div class="gs-top"><span class="gs-ico">💶</span><span class="gs-lab">Tarief</span></div><b style="font-size:20px">€2,50</b><span class="gs-foot">per node/maand</span></div>
+</div>
 <div class="card">
-  <h2>Licentiesleutel activeren</h2>
+  <h2>🔑 Licentiesleutel activeren</h2>
   <form id="f-lic" class="row">
     <input class="grow mono" name="key" placeholder="nl_lic_…" required>
     <button>Activeren</button>
   </form>
+  <p class="hint">Sleutels koop je via <a href="https://portal.ivb-netwerk.nl" target="_blank" rel="noopener">portal.ivb-netwerk.nl</a></p>
 </div>`;
 };
 
 views.apikeys = async () => {
   const d = await api("/api/keys").catch((e) => ({ keys: [], error: e.message }));
   const k = d.keys || [];
+  const newkey = (() => { const k = sessionStorage.getItem("nl_newkey"); if (!k) return ""; sessionStorage.removeItem("nl_newkey"); return `
+<div class="card newkey"><div><h2>🎉 Nieuwe API-key</h2><p class="hint">Kopieer hem nu — dit is de enige keer dat hij volledig zichtbaar is.</p><div class="keybox">${esc(k)}<button class="mini" id="b-cp">kopieer</button></div></div></div>`; })();
   return `
-<h1>API-keys</h1>
+<div class="pagehead"><div><h1>API-keys</h1><p class="ph-sub">Toegang voor externe systemen</p></div></div>
+${newkey}
 <div class="card">
-  <h2>Nieuwe key</h2>
-  <form id="f-key" class="row"><input class="grow" name="name" placeholder="naam (bijv. whmcs)" required><button>Genereer</button></form>
-  ${(() => { const k = sessionStorage.getItem("nl_newkey"); if (k) { sessionStorage.removeItem("nl_newkey"); return `<p>Nieuwe key (één keer zichtbaar): <span class="mono">${esc(k)}</span></p>`; } return ""; })()}
+  <h2>＋ Nieuwe key genereren</h2>
+  <form id="f-key" class="row"><input class="grow" name="name" placeholder="naam (bijv. whmcs, facturatie…)" required><button>Genereer</button></form>
 </div>
-<div class="card" style="padding:0"><table>
+<div class="card nopad"><div class="tscroll"><table>
 <thead><tr><th>Prefix</th><th>Naam</th><th>Aangemaakt</th><th>Laatst gebruikt</th></tr></thead>
-<tbody>${k.map((x) => `<tr><td class="mono">${esc(x.prefix || x.Prefix || "")}</td><td>${esc(x.name || x.Name || "")}</td><td class="mono">${esc(x.created_at || x.CreatedAt || "—")}</td><td class="mono">${esc(x.last_used || x.LastUsed || "—")}</td></tr>`).join("")}</tbody></table></div>
-<div class="card"><p class="mut">Gebruik: <span class="mono">Authorization: Bearer nlk_…</span> op <span class="mono">/api/v1/nodes</span>, <span class="mono">/api/v1/servers</span>, <span class="mono">/api/v1/servers/action</span>, <span class="mono">/api/v1/bmc/action</span></p></div>`;
+<tbody>${k.map((x) => `<tr><td class="mono">${esc(x.prefix || x.Prefix || "")}</td><td class="tdname">${esc(x.name || x.Name || "")}</td><td class="mono mut">${esc((x.created_at || x.CreatedAt || "—").slice(0,16).replace("T"," "))}</td><td class="mono mut">${esc((x.last_used || x.LastUsed || "—").slice(0,16).replace("T"," "))}</td></tr>`).join("") || `<tr><td colspan="4" class="empty">Nog geen API-keys</td></tr>`}</tbody></table></div></div>
+<div class="card"><h2>📖 API-gebruik</h2>
+<p class="hint">Stuur <span class="mono">Authorization: Bearer nlk_…</span> mee naar:</p>
+<div class="endpointrow"><span class="typechip">GET</span><span class="mono">/api/v1/nodes</span><span class="typechip">GET</span><span class="mono">/api/v1/servers</span><span class="typechip">POST</span><span class="mono">/api/v1/servers/action</span><span class="typechip">POST</span><span class="mono">/api/v1/bmc/action</span></div>
+</div>`;
+};
+
+views.instellingen = async () => {
+  const d = await api("/api/settings").catch((e) => ({ error: e.message }));
+  return `
+<div class="pagehead"><div><h1>Instellingen</h1><p class="ph-sub">Bedrijfsprofiel van dit panel</p></div></div>
+<div class="card">
+  <h2>🏢 Bedrijfsprofiel</h2>
+  <form id="f-set">
+    <label class="f-label">Bedrijfsnaam</label>
+    <input name="tenant_name" required value="${esc(d.tenant_name || "")}">
+    <label class="f-label">Omschrijving</label>
+    <textarea name="tenant_desc" rows="5" placeholder="Korte omschrijving van je hostingbedrijf…"></textarea>
+    <button class="btn-big" style="margin-top:18px">💾 Opslaan</button>
+  </form>
+  <p class="hint">De omschrijving zichtbaar op jouw panel-omgeving (later ook op klantportalen).</p>
+</div>`;
 };
 
 /* ---------- router ---------- */
@@ -249,6 +277,18 @@ async function syncAll() {
   render();
 }
 function bindRoute(route) {
+  if (route === "instellingen") {
+    const ta = $("#f-set textarea");
+    if (ta && !ta.value) ta.value = (me && me.tenant_desc) || "";
+    $("#f-set").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try {
+        await api("/api/settings", { method: "POST", body: JSON.stringify({ tenant_name: f.get("tenant_name"), tenant_desc: f.get("tenant_desc") }) });
+        toast("Instellingen opgeslagen", "ok"); render();
+      } catch (err) { toast(err.message, "bad"); }
+    };
+  }
   if (route === "servers") bindServers();
   if (route === "nodes") {
     $("#f-node").onsubmit = async (e) => {
@@ -273,6 +313,8 @@ function bindRoute(route) {
       try { await api("/api/keys", { method: "POST", body: JSON.stringify({ name: new FormData(e.target).get("name") }) }); toast("API-key aangemaakt", "ok"); render(); }
       catch (err) { toast(err.message, "bad"); }
     };
+    const c = $("#b-cp");
+    if (c) c.onclick = () => { navigator.clipboard.writeText(c.parentElement.textContent.replace("kopieer","")).then(() => toast("Gekopieerd!", "ok")).catch(() => {}); };
   }
 }
 

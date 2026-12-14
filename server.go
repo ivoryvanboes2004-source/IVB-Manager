@@ -75,6 +75,9 @@ func (s *Server) routes() {
 	// license client
 	s.mux.HandleFunc("/api/license/status", s.handleLicenseStatus)
 
+	// tenant-instellingen
+	s.mux.HandleFunc("/api/settings", s.handleSettings)
+
 	// api keys
 	s.mux.HandleFunc("/api/keys", s.handleAPIKeys)
 
@@ -220,11 +223,50 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	}
 	t, _ := s.store.TenantLicense(uc.TenantID)
 	count, _ := s.store.NodeCount(uc.TenantID)
+	desc, _ := s.store.TenantDescription(uc.TenantID)
 	jsonOK(w, map[string]any{
 		"email": uc.Email, "tenant_id": uc.TenantID, "role": uc.Role,
-		"tenant_name": t.Name, "nodes_in_use": count,
+		"tenant_name": t.Name, "tenant_desc": desc, "nodes_in_use": count,
 		"license": map[string]any{"status": t.Status, "nodes_limit": t.NodesLimit, "price_per_node": t.PricePerNode, "currency": t.Currency},
 	})
+}
+
+// ---------- tenant-instellingen ----------
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		t, _ := s.store.TenantLicense(uc.TenantID)
+		desc, _ := s.store.TenantDescription(uc.TenantID)
+		jsonOK(w, map[string]any{"tenant_name": t.Name, "tenant_desc": desc})
+	case http.MethodPost:
+		var in struct {
+			Name        string `json:"tenant_name"`
+			Description string `json:"tenant_desc"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+			return
+		}
+		if strings.TrimSpace(in.Name) == "" {
+			jsonErr(w, http.StatusBadRequest, "naam mag niet leeg zijn")
+			return
+		}
+		if len(in.Description) > 2000 {
+			jsonErr(w, http.StatusBadRequest, "omschrijving te lang (max 2000)")
+			return
+		}
+		if err := s.store.TenantUpdateProfile(uc.TenantID, in.Name, in.Description); err != nil {
+			jsonErr(w, 500, "opslaan mislukt")
+			return
+		}
+		jsonOK(w, map[string]any{"ok": true})
+	default:
+		jsonErr(w, http.StatusMethodNotAllowed, "GET of POST")
+	}
 }
 
 // ---------- nodes ----------

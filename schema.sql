@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS tenants (
   license_started_at TIMESTAMPTZ,
   paid_until      TIMESTAMPTZ,
   last_heartbeat  TIMESTAMPTZ,
-  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  description     TEXT NOT NULL DEFAULT "
 );
 
 CREATE TABLE IF NOT EXISTS users (

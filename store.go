@@ -444,3 +444,19 @@ func (s *Store) TenantLinkLicense(tenantID int64, instanceKey, plan string, maxN
 		WHERE id=$1`, tenantID, plan, maxNodes, instanceKey)
 	return err
 }
+
+// TenantDescription leest de omschrijving van de tenant.
+func (s *Store) TenantDescription(tenantID int64) (string, error) {
+	var desc string
+	err := s.db.QueryRow(`SELECT description FROM tenants WHERE id=$1`, tenantID).Scan(&desc)
+	if err != nil {
+		return "", err
+	}
+	return desc, nil
+}
+
+// TenantUpdateProfile werkt bedrijfsnaam + omschrijving bij.
+func (s *Store) TenantUpdateProfile(tenantID int64, name, description string) error {
+	_, err := s.db.Exec(`UPDATE tenants SET name=$2, description=$3 WHERE id=$1`, tenantID, name, description)
+	return err
+}

@@ -10,7 +10,7 @@ PG_DOCKER_IMAGE=postgres:14-alpine
 
 if [ "$(id -u)" -ne 0 ]; then echo "root vereist"; exit 1; fi
 
-echo "== NodeLane installatie =="
+echo "== IVB Manager installatie =="
 command -v docker >/dev/null 2>&1 || { echo "Docker wordt geïnstalleerd…"; (curl -fsSL https://get.docker.com | sh) >/dev/null; }
 
 # Postgres (alleen loopback)
@@ -77,5 +77,5 @@ UNIT
 
 systemctl daemon-reload
 systemctl enable --now nodelane-panel.service nodelane-license.service
-echo "✔ NodeLane: panel $NL_ADDR_PANEL · license $NL_ADDR_LIC"
+echo "✔ IVB Manager: panel $NL_ADDR_PANEL · license $NL_ADDR_LIC"
 echo "  Eerste key maken: NODELANE_LICENSE_SECRET=… sudo -E $NL_DIR/nodelane -dsn '$DSN' -role license -mk-license 1"

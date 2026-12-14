@@ -539,3 +539,113 @@ func (s *Store) VpsMetricsSync(tenantID, nodeID int64) error {
 func (s *Store) ServerMetricsTenant(tenantID int64, limit int) ([]VmServer, error) {
 	return s.ServerList(tenantID, limit)
 }
+
+// ---------- team-beheer ----------
+type TeamUser struct {
+	ID        int64  `json:"id"`
+	Email     string `json:"email"`
+	Role      string `json:"role"`
+	CreatedAt string `json:"created_at"`
+	LastLogin string `json:"last_login"`
+}
+
+func (s *Store) UserListTenant(tenantID int64) ([]TeamUser, error) {
+	rows, err := s.db.Query(`SELECT id, email, role,
+		COALESCE(to_char(created_at,'DD-MM-YYYY'),''), COALESCE(to_char(last_login,'DD-MM HH24:MI'),'—')
+		FROM users WHERE tenant_id=$1 ORDER BY (role='owner') DESC, id`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TeamUser{}
+	for rows.Next() {
+		var u TeamUser
+		if err := rows.Scan(&u.ID, &u.Email, &u.Role, &u.CreatedAt, &u.LastLogin); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// UserCreateTenant voegt een teamlid toe (role owner|admin|viewer). Fout bij dubbele e-mail.
+func (s *Store) UserCreateTenant(tenantID int64, email, password, role string) (int64, error) {
+	if role != "owner" && role != "admin" && role != "viewer" {
+		return 0, errors.New("ongeldige rol")
+	}
+	hash, err := hashPassword(password)
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	err = s.db.QueryRow(`INSERT INTO users (tenant_id, email, password_hash, role) VALUES ($1,$2,$3,$4) RETURNING id`,
+		tenantID, email, hash, role).Scan(&id)
+	return id, err
+}
+
+// ownerCount telt owners van een tenant.
+func (s *Store) ownerCount(tenantID int64) int {
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE tenant_id=$1 AND role='owner'`, tenantID).Scan(&n)
+	return n
+}
+
+// UserSetRole past de rol aan; de laatste owner kan niet gedegradeerd worden.
+func (s *Store) UserSetRole(tenantID, userID int64, role string) error {
+	if role != "owner" && role != "admin" && role != "viewer" {
+		return errors.New("ongeldige rol")
+	}
+	var cur string
+	if err := s.db.QueryRow(`SELECT role FROM users WHERE id=$1 AND tenant_id=$2`, userID, tenantID).Scan(&cur); err != nil {
+		return errors.New("gebruiker niet gevonden")
+	}
+	if cur == "owner" && role != "owner" && s.ownerCount(tenantID) <= 1 {
+		return errors.New("laatste eigenaar kan niet gedegradeerd worden")
+	}
+	_, err := s.dbExec(`UPDATE users SET role=$3 WHERE id=$1 AND tenant_id=$2`, userID, tenantID, role)
+	if err == nil {
+		_, _ = s.dbExec(`UPDATE sessions SET role=$3 WHERE user_id=$1 AND tenant_id=$2`, userID, tenantID, role)
+	}
+	return err
+}
+
+// UserDeleteTenant verwijdert een teamlid (self/laatste-owner-bescherming) en alle sessies.
+func (s *Store) UserDeleteTenant(tenantID, userID int64) error {
+	var role string
+	if err := s.db.QueryRow(`SELECT role FROM users WHERE id=$1 AND tenant_id=$2`, userID, tenantID).Scan(&role); err != nil {
+		return errors.New("gebruiker niet gevonden")
+	}
+	if role == "owner" && s.ownerCount(tenantID) <= 1 {
+		return errors.New("laatste eigenaar kan niet verwijderd worden")
+	}
+	if _, err := s.dbExec(`DELETE FROM sessions WHERE user_id=$1`, userID); err != nil {
+		return err
+	}
+	_, err := s.dbExec(`DELETE FROM users WHERE id=$1 AND tenant_id=$2`, userID, tenantID)
+	return err
+}
+
+// UserSetPassword zet een nieuw wachtwoord voor een teamlid.
+func (s *Store) UserSetPassword(tenantID, userID int64, password string) error {
+	hash, err := hashPassword(password)
+	if err != nil {
+		return err
+	}
+	n, err := s.dbExec(`UPDATE users SET password_hash=$3 WHERE id=$1 AND tenant_id=$2`, userID, tenantID, hash)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errors.New("gebruiker niet gevonden")
+	}
+	_, _ = s.dbExec(`DELETE FROM sessions WHERE user_id=$1`, userID)
+	return nil
+}
+
+// UserOfEmailAndTenant: exacte lookup voor dubbelchecks.
+func (s *Store) UserOfEmailAndTenant(tenantID int64, email string) (TeamUser, error) {
+	var u TeamUser
+	err := s.db.QueryRow(`SELECT id, email, role, '', '' FROM users WHERE tenant_id=$1 AND lower(email)=lower($2)`, tenantID, email).
+		Scan(&u.ID, &u.Email, &u.Role, &u.CreatedAt, &u.LastLogin)
+	return u, err
+}

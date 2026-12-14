@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +72,8 @@ func (s *Server) routes() {
 	// servers
 	s.mux.HandleFunc("/api/servers", s.handleServers)
 	s.mux.HandleFunc("/api/dashboard", s.handleDashboard)
+	s.mux.HandleFunc("/api/team", s.handleTeam)
+	s.mux.HandleFunc("/api/team/", s.handleTeamItem)
 	s.mux.HandleFunc("/api/servers/action", s.handleServerAction)
 
 	// license client
@@ -260,6 +263,136 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOK(w, map[string]any{"stats": st})
+}
+
+// ---------- teambeheer ----------
+var roleGuard = func(uc *AuthContext, w http.ResponseWriter) bool {
+	if uc.Role != "owner" {
+		jsonErr(w, http.StatusForbidden, "alleen owner mag team beheren")
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleTeam(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		users, err := s.store.UserListTenant(uc.TenantID)
+		if err != nil {
+			jsonErr(w, 500, "db fout")
+			return
+		}
+		jsonOK(w, map[string]any{"users": users, "me": map[string]any{"id": uc.UserID, "role": uc.Role}})
+	case http.MethodPost:
+		if !roleGuard(uc, w) {
+			return
+		}
+		if !s.csrfCheck(r) {
+			jsonErr(w, http.StatusForbidden, "CSRF-check mislukt")
+			return
+		}
+		var in struct {
+			Email    string `json:"email"`
+			Password string `json:"password"`
+			Role     string `json:"role"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+			return
+		}
+		in.Email = strings.TrimSpace(strings.ToLower(in.Email))
+		if !strings.Contains(in.Email, "@") || len(in.Password) < 10 {
+			jsonErr(w, http.StatusBadRequest, "e-mail + wachtwoord (min. 10) vereist")
+			return
+		}
+		if in.Role == "" {
+			in.Role = "viewer"
+		}
+		id, err := s.store.UserCreateTenant(uc.TenantID, in.Email, in.Password, in.Role)
+		if err != nil {
+			jsonErr(w, err2code(err), err.Error())
+			return
+		}
+		_, _ = s.store.dbExec(`INSERT INTO audit_log (tenant_id, actor, action, target) VALUES ($1,$2,'team_add',$3)`, uc.TenantID, uc.Email, fmt.Sprintf("user:%d (%s)", id, in.Role))
+		jsonOK(w, map[string]any{"ok": true, "id": id})
+	default:
+		jsonErr(w, http.StatusMethodNotAllowed, "GET/POST alleen")
+	}
+}
+
+func (s *Server) handleTeamItem(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	if !roleGuard(uc, w) {
+		return
+	}
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) < 3 {
+		jsonErr(w, http.StatusBadRequest, "user-id ontbreekt")
+		return
+	}
+	uid, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldig id")
+		return
+	}
+	switch r.Method {
+	case http.MethodPatch:
+		if !s.csrfCheck(r) {
+			jsonErr(w, http.StatusForbidden, "CSRF-check mislukt")
+			return
+		}
+		var in struct {
+			Role     string `json:"role"`
+			Password string `json:"password"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+			return
+		}
+		if in.Password != "" {
+			if len(in.Password) < 10 {
+				jsonErr(w, http.StatusBadRequest, "wachtwoord min. 10 tekens")
+				return
+			}
+			if err := s.store.UserSetPassword(uc.TenantID, uid, in.Password); err != nil {
+				jsonErr(w, err2code(err), err.Error())
+				return
+			}
+			_, _ = s.store.dbExec(`INSERT INTO audit_log (tenant_id, actor, action, target) VALUES ($1,$2,'team_password', $3)`, uc.TenantID, uc.Email, fmt.Sprintf("user:%d", uid))
+		}
+		if in.Role != "" {
+			if err := s.store.UserSetRole(uc.TenantID, uid, in.Role); err != nil {
+				jsonErr(w, err2code(err), err.Error())
+				return
+			}
+			_, _ = s.store.dbExec(`INSERT INTO audit_log (tenant_id, actor, action, target) VALUES ($1,$2,'team_role', $3)`, uc.TenantID, uc.Email, fmt.Sprintf("user:%d → %s", uid, in.Role))
+		}
+		jsonOK(w, map[string]any{"ok": true})
+	case http.MethodDelete:
+		if !s.csrfCheck(r) {
+			jsonErr(w, http.StatusForbidden, "CSRF-check mislukt")
+			return
+		}
+		if uid == uc.UserID {
+			jsonErr(w, http.StatusBadRequest, "je kunt jezelf niet verwijderen")
+			return
+		}
+		if err := s.store.UserDeleteTenant(uc.TenantID, uid); err != nil {
+			jsonErr(w, err2code(err), err.Error())
+			return
+		}
+		_, _ = s.store.dbExec(`INSERT INTO audit_log (tenant_id, actor, action, target) VALUES ($1,$2,'team_remove', $3)`, uc.TenantID, uc.Email, fmt.Sprintf("user:%d", uid))
+		jsonOK(w, map[string]any{"ok": true})
+	default:
+		jsonErr(w, http.StatusMethodNotAllowed, "PATCH/DELETE alleen")
+	}
 }
 
 // ---------- tenant-instellingen ----------

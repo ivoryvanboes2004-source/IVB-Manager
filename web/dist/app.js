@@ -105,13 +105,13 @@ views.dashboard = async () => {
   const d = await api("/api/dashboard").catch(() => ({ stats: null }));
   const t = d.stats || {};
   const srv = await api("/api/servers").catch(() => ({ servers: [] }));
-  const top = (srv.servers || []).slice(0, 6);
+  const top = (srv.servers || []).slice(0, 5);
   return `
 <div class="pagehead">
   <div><h1>Dashboard</h1><p class="ph-sub">Live overzicht van je cluster</p></div>
 </div>
 <div class="statrow">
-  <div class="glass-stat okglow"><div class="gs-top"><span class="gs-ico">🖥️</span><span class="gs-lab">Servers actief</span></div><b>${t.running ?? 0}<span style="font-size:14px;color:var(--mut2);font-weight:600"> / ${t.servers ?? 0}</span></b></div>
+  <div class="glass-stat okglow"><div class="gs-top"><span class="gs-ico">🖥️</span><span class="gs-lab">Servers actief</span></div><b>${t.running ?? 0}<span style="font-size:13px;color:var(--mut2);font-weight:600"> / ${t.servers ?? 0}</span></b></div>
   <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🧠</span><span class="gs-lab">vCPU</span></div><b>${t.cores ?? 0}</b></div>
   <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🧩</span><span class="gs-lab">RAM</span></div><b>${t.memory_gb ?? 0}<span style="font-size:14px;color:var(--mut2);font-weight:600"> GB</span></b></div>
   <div class="glass-stat"><div class="gs-top"><span class="gs-ico">💾</span><span class="gs-lab">Disk</span></div><b>${t.disk_gb ?? 0}<span style="font-size:14px;color:var(--mut2);font-weight:600"> GB</span></b></div>
@@ -239,12 +239,51 @@ ${newkey}
 </div>`;
 };
 
+views.team = async () => {
+  const d = await api("/api/team").catch((e) => ({ users: [], me: { role: "?" } }));
+  const rows = (d.users || []).map((u) => `
+    <tr data-uid="${u.id}">
+      <td class="tdname">${esc(u.email)}${d.me && d.me.id === u.id ? ` <span class="typechip">jij</span>` : ""}</td>
+      <td>${pill(u.role)}</td>
+      <td class="mono mut">${esc(u.created_at || "—")}</td>
+      <td class="mono mut">${esc(u.last_login || "—")}</td>
+      <td class="actions">
+        ${d.me && d.me.role !== "viewer" && u.id !== (d.me && d.me.id) ? `
+        <select class="mini rolepick" data-uid="${u.id}" style="width:auto">
+          ${["owner", "admin", "viewer"].map((r) => `<option value="${r}"${r === u.role ? " selected" : ""}>${r}</option>`).join("")}
+        </select>
+        <button class="mini" data-setpw="${u.id}" title="Wachtwoord resetten">🔑</button>
+        <button class="mini warnm" data-delu="${u.id}" title="Verwijderen">🗑</button>` : `<span class="mut">—</span>`}
+      </td>
+    </tr>`).join("") || `<tr><td colspan="5" class="empty">Geen teamleden</td></tr>`;
+  return `
+<div class="pagehead"><div><h1>Team</h1><p class="ph-sub">Beheerders en kijkers van dit panel</p></div></div>
+<div class="card">
+  <h2>＋ Teamlid toevoegen</h2>
+  <form id="f-team" class="row">
+    <input class="grow" name="email" type="email" required placeholder="collega@ivb-netwerk.nl">
+    <input name="password" type="password" minlength="10" required placeholder="tijdelijk wachtwoord (min. 10)" style="min-width:220px">
+    <select name="role" style="width:auto">
+      <option value="viewer">viewer (alleen kijken)</option>
+      <option value="admin">admin (beheren)</option>
+      <option value="owner">owner (eigenaar)</option>
+    </select>
+    <button>Toevoegen</button>
+  </form>
+</div>
+<div class="card nopad"><div class="tscroll"><table>
+<thead><tr><th>E-mail</th><th>Rol</th><th>Aangemaakt</th><th>Laatste login</th><th class="th-act">Acties</th></tr></thead>
+<tbody>${rows}</tbody></table></div></div>
+<p class="hint">owner = alles · admin = beheren (geen team-beheer) · viewer = alleen kijken. De laatste owner kan niet gedegradeerd of verwijderd worden.</p>`;
+};
+
 views.instellingen = async () => {
   const d = await api("/api/settings").catch((e) => ({ error: e.message }));
   return `
 <div class="pagehead"><div><h1>Instellingen</h1><p class="ph-sub">Bedrijfsprofiel, licentie en API-toegang</p></div></div>
 <div class="set-hub">
   <a class="set-tile" href="#/licentie"><span class="set-ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.5l8.5-5 8.5 5"/><path d="M5.5 10.8V17h13v-6.2"/><path d="M9.5 17v-3.6h5V17"/></svg></span><div><b>Licentie</b><p class="hint">Je abonnement beheren</p></div><span class="set-arrow">→</span></a>
+  <a class="set-tile" href="#/team"><span class="set-ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.8 19.5c.7-3.2 3.2-5 6.2-5s5.5 1.8 6.2 5"/><circle cx="17.5" cy="9.5" r="2.6"/><path d="M15.5 14.6c2.8.2 4.9 1.9 5.5 4.4"/></svg></span><div><b>Team</b><p class="hint">Beheerders &amp; rechten</p></div><span class="set-arrow">→</span></a>
   <a class="set-tile" href="#/apikeys"><span class="set-ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="4.2"/><path d="M13.6 13.6l5.4 5.4"/><path d="M17.5 17.5l2-2"/></svg></span><div><b>API-keys</b><p class="hint">Toegang voor externe systemen</p></div><span class="set-arrow">→</span></a>
 </div>
 <div class="card">
@@ -448,6 +487,29 @@ function bindRoute(route) {
         toast("Instellingen opgeslagen", "ok"); render();
       } catch (err) { toast(err.message, "bad"); }
     };
+  }
+  if (route === "team") {
+    $("#f-team").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try { await api("/api/team", { method: "POST", body: JSON.stringify({ email: f.get("email"), password: f.get("password"), role: f.get("role") }) }); toast("Teamlid toegevoegd", "ok"); render(); }
+      catch (err) { toast(err.message, "bad"); }
+    };
+    $$("#view [data-delu]").forEach((b) => b.onclick = async () => {
+      if (!confirm("Teamlid verwijderen?")) return;
+      try { await api("/api/team/" + b.dataset.delu, { method: "DELETE" }); toast("Teamlid verwijderd", "ok"); render(); }
+      catch (err) { toast(err.message, "bad"); }
+    });
+    $$("#view [data-setpw]").forEach((b) => b.onclick = async () => {
+      const pw = prompt("Nieuw wachtwoord (min. 10 tekens):");
+      if (!pw || pw.length < 10) { if (pw !== null) toast("min. 10 tekens", "bad"); return; }
+      try { await api("/api/team/" + b.dataset.setpw, { method: "PATCH", body: JSON.stringify({ password: pw }) }); toast("Wachtwoord gezet — sessies uitgelogd", "ok"); }
+      catch (err) { toast(err.message, "bad"); }
+    });
+    $$("#view .rolepick").forEach((sel) => sel.onchange = async () => {
+      try { await api("/api/team/" + sel.dataset.uid, { method: "PATCH", body: JSON.stringify({ role: sel.value }) }); toast("Rol bijgewerkt", "ok"); render(); }
+      catch (err) { toast(err.message, "bad"); render(); }
+    });
   }
   if (route === "klanten") {
     $("#f-cust").onsubmit = async (e) => {

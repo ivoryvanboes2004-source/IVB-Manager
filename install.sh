@@ -27,9 +27,13 @@ mkdir -p "$NL_DIR"
 
 # binary
 if [ ! -x "$NL_DIR/nodelane" ]; then
-  echo "Binary downloaden…"
-  # bij publicatie: curl -fsSL -o "$NL_DIR/nodelane" "https://github.com/<org>/nodelane/releases/latest/download/nodelane-linux-amd64"
-  echo "Plaats de binary op $NL_DIR/nodelane of pas dit script aan (releases volgen nog)."
+  echo "Binary downloaden (linux-amd64)…"
+  arch=""
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    *) echo "architectuur $(uname -m) nog niet ondersteund"; exit 1 ;;
+  esac
+  curl -fsSL -o "$NL_DIR/nodelane" "https://github.com/ivoryvanboes2004-source/IVB-Manager/releases/latest/download/nodelane-linux-$arch"
 fi
 chmod +x "$NL_DIR/nodelane" 2>/dev/null || true
 

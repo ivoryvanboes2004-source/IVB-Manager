@@ -59,6 +59,15 @@ func (s *Server) licActivate(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _ = s.store.dbExec(`INSERT INTO license_events (key_id, instance_key, event, nodes, ip)
 		SELECT id, $2, 'activate', 0, $3 FROM license_keys WHERE key=$1`, in.LicenseKey, instanceHash, clientIP(r))
+	// Panel-sessie? koppel dan key+plan aan die tenant (UI-activatie)
+	if sess := s.sessionFromCookie(r); sess != nil {
+		if err := s.store.TenantLinkLicense(sess.TenantID, instanceHash, plan, maxNodes); err == nil {
+			jsonOK(w, map[string]any{
+				"ok": true, "instance_key": instanceHash, "plan": plan, "max_nodes": maxNodes, "linked_tenant": sess.TenantID,
+			})
+			return
+		}
+	}
 	jsonOK(w, map[string]any{
 		"ok": true, "instance_key": instanceHash, "plan": plan, "max_nodes": maxNodes,
 	})
@@ -173,3 +182,19 @@ func (lc *LicenseClient) Heartbeat(instanceKey string, nodeCount int) (map[strin
 }
 
 var _ = time.Second
+
+// sessionFromCookie leest de panel-sessie-cookie direct (voor endpoints buiten de auth-middleware).
+func (s *Server) sessionFromCookie(r *http.Request) *Session {
+	if r == nil {
+		return nil
+	}
+	c, err := r.Cookie(cookieName)
+	if err != nil || c.Value == "" {
+		return nil
+	}
+	sess, err := s.store.SessionLookup(c.Value)
+	if err != nil {
+		return nil
+	}
+	return &sess
+}

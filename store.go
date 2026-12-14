@@ -131,18 +131,20 @@ func csrfFor(token string) string { return hashHex(token + "|csrf") }
 // ================= Nodes =================
 
 type Node struct {
-	ID        int64
-	TenantID  int64
-	Name      string
-	Host      string
-	Status    string
-	CoreCount int
+	ID        int64  `json:"id"`
+	TenantID  int64  `json:"tenant_id"`
+	Name      string `json:"name"`
+	Host      string `json:"host"`
+	Status    string `json:"status"`
+	CoreCount int    `json:"core_count"`
 	// secrets never leave this struct sealed-side
-	TokenID  string
-	Secret   string // stored sealed in prod
-	NodeType string // "proxmox" or "bmc"
-	BMCUser  string
-	BMCPass  string
+	TokenID    string     `json:"-"`
+	Secret     string     `json:"-"` // stored sealed in prod
+	NodeType   string     `json:"node_type"`
+	BMCUser    string     `json:"-"`
+	BMCPass    string     `json:"-"`
+	LastSync   *time.Time `json:"last_sync,omitempty"`
+	PveVersion string     `json:"pve_version,omitempty"`
 }
 
 func (s *Store) NodeAdd(tenantID int64, name, host, tokenID, secret string) (int64, error) {
@@ -166,7 +168,7 @@ func (s *Store) NodeAddBMC(tenantID int64, name, bmcHost, bmcUser, bmcPass, pare
 }
 
 func (s *Store) NodeList(tenantID int64) ([]Node, error) {
-	rows, err := s.db.Query(`SELECT id, name, host, status, core_count, node_type FROM nodes WHERE tenant_id=$1 ORDER BY id`, tenantID)
+	rows, err := s.db.Query(`SELECT id, name, host, status, core_count, node_type, pve_version, last_sync FROM nodes WHERE tenant_id=$1 ORDER BY id`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +176,7 @@ func (s *Store) NodeList(tenantID int64) ([]Node, error) {
 	var out []Node
 	for rows.Next() {
 		var n Node
-		if err := rows.Scan(&n.ID, &n.Name, &n.Host, &n.Status, &n.CoreCount, &n.NodeType); err != nil {
+		if err := rows.Scan(&n.ID, &n.Name, &n.Host, &n.Status, &n.CoreCount, &n.NodeType, &n.PveVersion, &n.LastSync); err != nil {
 			return nil, err
 		}
 		n.TenantID = tenantID
@@ -223,18 +225,18 @@ func (s *Store) NodeDelete(tenantID, nodeID int64) (int64, error) {
 // ================= Servers (VMs) =================
 
 type VmServer struct {
-	ID         int64
-	TenantID   int64
-	NodeID     int64
-	PveMember  string
-	VmID       int
-	Name       string
-	Status     string
-	Cores      int
-	MemoryMB   int
-	DiskGB     int64
-	IPAddress  string
-	AssignedTo int64 // nullable in DB; 0 = nobody
+	ID         int64  `json:"id"`
+	TenantID   int64  `json:"tenant_id"`
+	NodeID     int64  `json:"node_id"`
+	PveMember  string `json:"pve_member"`
+	VmID       int    `json:"vmid"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Cores      int    `json:"cores"`
+	MemoryMB   int    `json:"memory_mb"`
+	DiskGB     int64  `json:"disk_gb"`
+	IPAddress  string `json:"ip_address"`
+	AssignedTo int64  `json:"assigned_to"`
 }
 
 func (s *Store) ServersUpsertFromPVE(tenantID, nodeID int64, vms []VmResource, now time.Time) (inserted, updated int, err error) {
@@ -345,14 +347,14 @@ func (s *Store) TenantSetInstanceKey(tenantID int64, key string) error {
 // ================= API keys =================
 
 type APIKey struct {
-	ID        int64
-	TenantID  int64
-	Name      string
-	Prefix    string
-	Hash      string
-	CreatedAt time.Time
-	LastUsed  *time.Time
-	Revoked   bool
+	ID        int64      `json:"id"`
+	TenantID  int64      `json:"tenant_id"`
+	Name      string     `json:"name"`
+	Prefix    string     `json:"prefix"`
+	Hash      string     `json:"-"`
+	CreatedAt time.Time  `json:"created_at"`
+	LastUsed  *time.Time `json:"last_used"`
+	Revoked   bool       `json:"revoked"`
 }
 
 func (s *Store) APIKeyCreate(tenantID int64, name string) (key string, rec APIKey, err error) {
@@ -433,3 +435,12 @@ func marshalJSON(v any) string {
 }
 
 var _ = marshalJSON
+
+func (s *Store) TenantLinkLicense(tenantID int64, instanceKey, plan string, maxNodes int) error {
+	_, err := s.db.Exec(`UPDATE tenants SET plan=$2,
+		nodes_limit=CASE WHEN $3 > 0 THEN $3 ELSE 0 END,
+		instance_key=$4, license_status='active', license_started_at=COALESCE(license_started_at, now()),
+		paid_until=COALESCE(paid_until, now() + interval '30 days')
+		WHERE id=$1`, tenantID, plan, maxNodes, instanceKey)
+	return err
+}

@@ -1,6 +1,7 @@
 /* IVB Manager UI 0.1.0 */
 "use strict";
 const $ = (s, el) => (el || document).querySelector(s);
+const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
 
 function toast(msg, kind) {
   const t = document.createElement("div");

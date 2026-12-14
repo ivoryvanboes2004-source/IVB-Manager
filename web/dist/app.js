@@ -215,11 +215,113 @@ views.instellingen = async () => {
 </div>`;
 };
 
+
+views.klanten = async () => {
+  const d = await api("/api/admin/customers").catch(() => ({ customers: [] }));
+  const vps = await api("/api/servers").catch(() => ({ servers: [] }));
+  const rows = (d.customers || []).map((c) => `
+    <tr data-cid="${c.id}">
+      <td class="tdname">${esc(c.name || "")}<span class="mut">${esc(c.company || "")}</span></td>
+      <td>${esc(c.email || "")}</td>
+      <td>${pill(c.status || "active")}</td>
+      <td>${(c.vps_count || 0)}</td>
+      <td class="actions"><button class="mini warnm" data-delc="${c.id}" title="Verwijderen">🗑</button></td>
+    </tr>`).join("");
+  const opts = (vps.servers || []).map((v) => `<option value="${v.id}">${esc(v.name || ("vmid " + v.vmid))} — ${esc(v.node_name || "")}</option>`).join("");
+  return `
+<div class="pagehead"><div><h1>Klanten</h1><p class="ph-sub">Klantenbeheer — geef klanten toegang tot hun eigen VPS'en</p></div></div>
+<div class="statrow">
+  <div class="glass-stat"><div class="gs-top"><span class="gs-ico">👥</span></div><div class="gs-lab">Klanten</div><div class="gs-num">${(d.customers || []).length}</div></div>
+  <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🗂️</span></div><div class="gs-lab">VPS-record</div><div class="gs-num">${(vps.servers || []).length}</div></div>
+</div>
+<div class="card">
+  <h2>👤 Klant toevoegen</h2>
+  <form id="f-cust">
+    <div class="grid2">
+      <div><label class="f-label">Naam</label><input name="name" required placeholder="Naam klant"></div>
+      <div><label class="f-label">E-mailadres</label><input name="email" type="email" required placeholder="klant@bedrijf.nl"></div>
+    </div>
+    <div class="grid2">
+      <div><label class="f-label">Bedrijf (optioneel)</label><input name="company" placeholder="Bedrijfsnaam"></div>
+      <div><label class="f-label">Wachtwoord</label><input name="password" type="password" required minlength="8" placeholder="min. 8 tekens"></div>
+    </div>
+    <button class="btn-big" style="margin-top:14px">➕ Klant aanmaken</button>
+  </form>
+</div>
+<div class="card nopad">
+  <div class="c-toolbar" style="justify-content:space-between;padding:14px 18px">
+    <h2 style="margin:0">🗂️ Klanten</h2><span class="hint">Klanten loggen in via <b>#/portal</b></span>
+  </div>
+  <div class="tscroll"><table>
+    <thead><tr><th>Klant</th><th>E-mail</th><th>Status</th><th>VPS</th><th></th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="5"><div class="empty">Nog geen klanten — voeg je eerste klant toe</div></td></tr>`}</tbody>
+  </table></div>
+</div>
+<div class="card">
+  <h2>🔗 VPS aan klant koppelen</h2>
+  <form id="f-assign">
+    <div class="grid2">
+      <div><label class="f-label">VPS</label><select name="vps_id" required>${opts}</select></div>
+      <div><label class="f-label">Klant</label><select name="customer_id" required>${(d.customers || []).map((c) => `<option value="${c.id}">${esc(c.name)} — ${esc(c.email)}</option>`).join("")}</select></div>
+    </div>
+    <button class="btn-big" style="margin-top:14px">🔗 Koppelen</button>
+  </form>
+</div>`;
+};
+
+views.portal = async () => {
+  let sess = null;
+  try { sess = await api("/api/portal/me"); } catch (e) { sess = null; }
+  if (!sess || !sess.customer_id) {
+    return `
+<div class="auth">
+  <div class="auth-form">
+    <div class="auth-card">
+      <h2>Klantportaal</h2>
+      <p class="lead">Log in en beheer jouw servers.</p>
+      <form id="f-plogin">
+        <label class="f-label">E-mailadres</label>
+        <input name="email" type="email" required placeholder="jij@bedrijf.nl">
+        <label class="f-label">Wachtwoord</label>
+        <input name="password" type="password" required placeholder="••••••••••">
+        <button class="btn-big">Inloggen →</button>
+      </form>
+    </div>
+  </div>
+</div>`;
+  }
+  const d = await api("/api/portal/overview").catch((e) => ({ error: e.message }));
+  if (d.error) return `<div class="card"><b class="mut">Fout:</b> ${esc(d.error)}</div>`;
+  const cards = (d.vps || d.servers || []).map((v) => `
+    <div class="card" data-pvps="${v.id}">
+      <div class="row" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <h2 style="margin:0">🖥️ ${esc(v.name || v.os || ("VPS " + (v.vmid || v.id)))}</h2>${pill(v.status || "onbekend")}
+      </div>
+      <div class="statrow" style="margin-top:12px">
+        <div class="glass-stat"><div class="gs-lab">CPU</div><div class="gs-num">${v.cores || 1}<span class="mut" style="font-size:14px"> cores</span></div></div>
+        <div class="glass-stat"><div class="gs-lab">RAM</div><div class="gs-num">${v.memory_gb || v.memory_mb || "—"}<span class="mut" style="font-size:14px">${v.memory_gb ? " GB" : " MB"}</span></div></div>
+        <div class="glass-stat"><div class="gs-lab">Schijf</div><div class="gs-num">${v.disk_gb || "—"}<span class="mut" style="font-size:14px"> GB</span></div></div>
+      </div>
+      <p class="hint">🌍 ${esc(v.ipv4 || "geen IPv4 toegewezen")}</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap" class="p-actions">
+        <button class="sec" data-act="start">▶ Start</button>
+        <button class="sec" data-act="stop">■ Stop</button>
+        <button class="sec" data-act="restart">⟳ Herstart</button>
+        <button class="sec warnm" data-act="reinstall">💾 Herinstallatie aanvragen</button>
+      </div>
+    </div>`).join("");
+  return `
+<div class="pagehead"><div><h1>Mijn servers</h1><p class="ph-sub">Welkom ${esc(sess.email || sess.name || "")}</p></div>
+<button class="sec" id="b-pout">Uitloggen</button></div>
+${cards || `<div class="empty">Nog geen servers toegewezen — je hoster koppelt ze voor je.</div>`}`;
+};
+
 /* ---------- router ---------- */
 async function render() {
   const route = (location.hash.replace(/^#\//, "") || "servers").split("?")[0];
   document.body.classList.toggle("auth", !me || route === "registreer");
   if (!me) {
+    if (route === "portal") { $("#view").innerHTML = await views.portal(); bindRoute("portal"); return; }
     if (route === "registreer") { $("#view").innerHTML = await views.registreer(); bindReg(); return; }
     $("#view").innerHTML = await views.login(); bindLogin(); return;
   }
@@ -289,6 +391,45 @@ function bindRoute(route) {
         toast("Instellingen opgeslagen", "ok"); render();
       } catch (err) { toast(err.message, "bad"); }
     };
+  }
+  if (route === "klanten") {
+    $("#f-cust").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try { await api("/api/admin/customers", { method: "POST", body: JSON.stringify({ name: f.get("name"), email: f.get("email"), company: f.get("company"), password: f.get("password") }) }); toast("Klant aangemaakt", "ok"); render(); }
+      catch (err) { toast(err.message, "bad"); }
+    };
+    $$("#view [data-delc]").forEach((b) => b.onclick = async () => {
+      if (!confirm("Klant verwijderen?")) return;
+      try { await api("/api/admin/customers/" + b.dataset.delc, { method: "DELETE" }); toast("Klant verwijderd", "ok"); render(); }
+      catch (err) { toast(err.message, "bad"); }
+    });
+    $("#f-assign").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try { await api("/api/admin/vps", { method: "POST", body: JSON.stringify({ vps_id: Number(f.get("vps_id")), customer_id: Number(f.get("customer_id")) }) }); toast("VPS gekoppeld", "ok"); render(); }
+      catch (err) { toast(err.message, "bad"); }
+    };
+  }
+  if (route === "portal") {
+    const pl = $("#f-plogin");
+    if (pl) pl.onsubmit = async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      try { await api("/api/portal/login", { method: "POST", body: JSON.stringify({ email: f.get("email"), password: f.get("password") }) }); toast("Welkom!", "ok"); render(); }
+      catch (err) { toast(err.message, "bad"); }
+    };
+    const po = $("#b-pout");
+    if (po) po.onclick = async () => { try { await api("/api/portal/logout", { method: "POST" }); } catch (e) {} render(); };
+    $$("#view .p-actions button").forEach((b) => b.onclick = async () => {
+      const id = b.closest("[data-pvps]").dataset.pvps;
+      const act_ = b.dataset.act;
+      try {
+        if (act_ === "reinstall") { await api("/api/portal/reinstall", { method: "POST", body: JSON.stringify({ vps_id: Number(id) }) }); toast("Herinstallatie aangevraagd", "ok"); }
+        else { await api("/api/portal/power", { method: "POST", body: JSON.stringify({ vps_id: Number(id), action: act_ }) }); toast(act_ + " uitgevoerd", "ok"); }
+        render();
+      } catch (err) { toast(err.message, "bad"); }
+    });
   }
   if (route === "servers") bindServers();
   if (route === "nodes") {

@@ -75,6 +75,22 @@ func (s *Server) routes() {
 	// license client
 	s.mux.HandleFunc("/api/license/status", s.handleLicenseStatus)
 
+	// klantportal (customer portal)
+	s.mux.HandleFunc("/api/portal/login", s.handlePortalLogin)
+	s.mux.HandleFunc("/api/portal/logout", s.handlePortalLogout)
+	s.mux.HandleFunc("/api/portal/me", s.handlePortalMe)
+	s.mux.HandleFunc("/api/portal/overview", s.handlePortalOverview)
+	s.mux.HandleFunc("/api/portal/power", s.handlePortalPower)
+	s.mux.HandleFunc("/api/portal/reinstall", s.handlePortalReinstall)
+	s.mux.HandleFunc("/api/portal/traffic", s.handlePortalTraffic)
+	s.mux.HandleFunc("/api/portal/servers/", s.handlePortalServerGet)
+
+	// portal-admin (klantenbeheer, vps-toewijzing, audit)
+	s.mux.HandleFunc("/api/admin/customers", s.handleAdminCustomers)
+	s.mux.HandleFunc("/api/admin/customers/password", s.handleAdminCustomerPassword)
+	s.mux.HandleFunc("/api/admin/vps", s.handleAdminVps)
+	s.mux.HandleFunc("/api/admin/audit", s.handleAdminAudit)
+
 	// tenant-instellingen
 	s.mux.HandleFunc("/api/settings", s.handleSettings)
 

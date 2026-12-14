@@ -1,4 +1,4 @@
-/* NodeLane UI 0.1.0 */
+/* IVB Manager UI 0.1.0 */
 "use strict";
 const $ = (s, el) => (el || document).querySelector(s);
 
@@ -44,7 +44,7 @@ const views = {};
 
 views.login = async () => `
 <div class="card" style="max-width:420px;margin:60px auto">
-  <h1>⬢ NodeLane</h1>
+  <h1>⬢ IVB Manager</h1>
   <p class="mut">Inloggen op je panel-installatie.</p>
   <form id="f-login" class="grid" style="grid-template-columns:1fr">
     <div><label>E-mail</label><input name="email" type="email" required autofocus></div>
@@ -187,7 +187,7 @@ function bindReg() {
       const r = await api("/api/auth/register", { method: "POST", body: JSON.stringify({ company: f.get("company"), email: f.get("email"), password: f.get("password") }) });
       csrf = r.csrf || (await api("/api/auth/me").catch(() => ({}))) || "";
       me = await api("/api/auth/me").catch(() => null);
-      if (me) { toast("Welkom bij NodeLane!", "ok"); location.hash = "#/licentie"; render(); }
+      if (me) { toast("Welkom bij IVB Manager!", "ok"); location.hash = "#/licentie"; render(); }
       else { toast("Account aangemaakt — log in", "ok"); location.hash = "#/login"; render(); }
     } catch (err) { toast(err.message, "bad"); }
   };

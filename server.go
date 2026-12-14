@@ -1,0 +1,709 @@
+package main
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed web/dist/*
+var webFS embed.FS
+
+type Server struct {
+	store      *Store
+	mux        *http.ServeMux
+	httpServer *http.Server
+	licURL     string
+
+	mu         sync.RWMutex
+	publicHost string
+}
+
+// dbExec helper on store (small passthrough so other files don't need the sql import)
+func (s *Store) dbExec(q string, args ...any) (int64, error) {
+	res, err := s.db.Exec(q, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+func (s *Store) syncTenantID() int64 { return s.lastTenant }
+
+// lastTenant tracks the tenant being synced (single-tenant CLI + tests; set per request)
+var lastTenant int64
+
+func (s *Server) syncTenantID() int64 { return lastTenant }
+
+func NewServer(store *Store, publicHost, licURL string) *Server {
+	s := &Server{store: store, mux: http.NewServeMux(), licURL: licURL}
+	if publicHost != "" {
+		s.publicHost = publicHost
+	}
+	s.routes()
+	return s
+}
+
+func (s *Server) routes() {
+	// health + version
+	s.mux.HandleFunc("/api/health", s.handleHealth)
+
+	// auth
+	s.mux.HandleFunc("/api/auth/login", s.handleLogin)
+	s.mux.HandleFunc("/api/auth/register", s.handleRegister)
+	s.mux.HandleFunc("/api/auth/logout", s.handleLogout)
+	s.mux.HandleFunc("/api/auth/me", s.handleMe)
+
+	// nodes (proxmox + bmc)
+	s.mux.HandleFunc("/api/nodes", s.handleNodes)
+	s.mux.HandleFunc("/api/nodes/sync", s.handleNodeSync)
+	s.mux.HandleFunc("/api/bmc/action", s.handleBMCAction)
+
+	// servers
+	s.mux.HandleFunc("/api/servers", s.handleServers)
+	s.mux.HandleFunc("/api/servers/action", s.handleServerAction)
+
+	// license client
+	s.mux.HandleFunc("/api/license/status", s.handleLicenseStatus)
+
+	// api keys
+	s.mux.HandleFunc("/api/keys", s.handleAPIKeys)
+
+	// public v1 API (api key auth)
+	s.mux.HandleFunc("/api/v1/nodes", s.apiAuthWrap(s.apiNodes))
+	s.mux.HandleFunc("/api/v1/servers", s.apiAuthWrap(s.apiServers))
+	s.mux.HandleFunc("/api/v1/servers/action", s.apiAuthWrap(s.apiServerAction))
+	s.mux.HandleFunc("/api/v1/bmc/action", s.apiAuthWrap(s.apiBMCAction))
+
+	// license server (lic.nodelane.dev)
+	s.mux.HandleFunc("/lic/activate", s.licActivate)
+	s.mux.HandleFunc("/lic/heartbeat", s.licHeartbeat)
+	s.mux.HandleFunc("/lic/revoke", s.licRevoke)
+
+	// dashboard static
+	s.mux.HandleFunc("/", s.handleStatic)
+}
+
+func (s *Server) Start(addr string) error {
+	s.httpServer = &http.Server{
+		Addr:              addr,
+		Handler:           s.securityHeaders(s.mux),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	s.httpServer.SetKeepAlivesEnabled(true)
+	return s.httpServer.ListenAndServe()
+}
+
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'")
+		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ---------- handlers: meta ----------
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	jsonOK(w, map[string]any{
+		"ok":      true,
+		"product": ProductName,
+		"version": Version,
+		"time":    time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+// ---------- auth handlers ----------
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonErr(w, http.StatusMethodNotAllowed, "POST alleen")
+		return
+	}
+	var in struct{ Email, Password string }
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	uid, tenantID, pwHash, role, err := s.store.UserByEmail(in.Email)
+	if err != nil || !checkPassword(pwHash, in.Password) {
+		jsonErr(w, http.StatusUnauthorized, "verkeerde inloggegevens")
+		return
+	}
+	token, err := s.store.SessionCreate(uid, tenantID, role, 14*24*time.Hour)
+	if err != nil {
+		jsonErr(w, 500, "sessie fout")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: token, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteLaxMode, Secure: isSecureReq(r), MaxAge: 14 * 24 * 3600,
+	})
+	_, _ = s.store.dbExec(`UPDATE users SET last_login=now() WHERE id=$1`, uid)
+	_, _ = s.store.dbExec(`INSERT INTO audit_log (tenant_id, user_id, action, ip) VALUES ($1,$2,'login',$3)`, tenantID, uid, clientIP(r))
+	jsonOK(w, map[string]any{"ok": true, "csrf": csrfFor(token), "role": role})
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonErr(w, http.StatusMethodNotAllowed, "POST alleen")
+		return
+	}
+	var in struct{ Email, Password, Company string }
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	if len(in.Password) < 8 {
+		jsonErr(w, http.StatusBadRequest, "wachtwoord te kort (min. 8)")
+		return
+	}
+	if !validEmail(in.Email) {
+		jsonErr(w, http.StatusBadRequest, "ongeldig e-mailadres")
+		return
+	}
+	// first registered user becomes the demo tenant owner
+	tenantID, err := s.store.CreateTenant(safeStr(in.Company, 100))
+	if err != nil {
+		jsonErr(w, 500, "tenant fout")
+		return
+	}
+	hash, err := hashPassword(in.Password)
+	if err != nil {
+		jsonErr(w, 500, "hash fout")
+		return
+	}
+	uid, err := s.store.CreateUser(tenantID, in.Email, hash, "owner")
+	if err != nil {
+		jsonErr(w, err2code(err), err.Error())
+		return
+	}
+	token, err := s.store.SessionCreate(uid, tenantID, "owner", 14*24*time.Hour)
+	if err != nil {
+		jsonErr(w, 500, "sessie fout")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: token, Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteLaxMode, Secure: isSecureReq(r), MaxAge: 14 * 24 * 3600,
+	})
+	jsonOK(w, map[string]any{"ok": true, "tenant_id": tenantID, "csrf": csrfFor(token)})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	c, err := r.Cookie(cookieName)
+	if err == nil && c.Value != "" {
+		_ = s.store.SessionDelete(c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	jsonOK(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	uc := s.getUser(r)
+	if uc == nil {
+		jsonErr(w, http.StatusUnauthorized, "uitgelogd")
+		return
+	}
+	t, _ := s.store.TenantLicense(uc.TenantID)
+	count, _ := s.store.NodeCount(uc.TenantID)
+	jsonOK(w, map[string]any{
+		"email": uc.Email, "tenant_id": uc.TenantID, "role": uc.Role,
+		"tenant_name": t.Name, "nodes_in_use": count,
+		"license": map[string]any{"status": t.Status, "nodes_limit": t.NodesLimit, "price_per_node": t.PricePerNode, "currency": t.Currency},
+	})
+}
+
+// ---------- nodes ----------
+
+func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		nodes, err := s.store.NodeList(uc.TenantID)
+		if err != nil {
+			jsonErr(w, 500, "db fout")
+			return
+		}
+		count, _ := s.store.NodeCount(uc.TenantID)
+		t, _ := s.store.TenantLicense(uc.TenantID)
+		jsonOK(w, map[string]any{"nodes": nodes, "count": count, "licensed": t.NodesLimit})
+	case http.MethodPost:
+		// add proxmox node or bmc
+		if !s.csrfCheck(r) {
+			jsonErr(w, http.StatusForbidden, "CSRF-check mislukt")
+			return
+		}
+		var in struct {
+			Name         string `json:"name"`
+			Host         string `json:"host"`
+			TokenID      string `json:"token_id"`
+			Secret       string `json:"secret"`
+			BMCUser      string `json:"bmc_user"`
+			BMCPass      string `json:"bmc_pass"`
+			ParentServer string `json:"parent_server"`
+		}
+		if err := readJSON(r, &in); err != nil {
+			jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+			return
+		}
+		// license seats
+		if err := s.checkNodeQuota(uc.TenantID); err != nil {
+			jsonErr(w, http.StatusPaymentRequired, err.Error())
+			return
+		}
+		var id int64
+		var err error
+		if in.BMCUser != "" {
+			if err := checkBMCSafeHost(in.Host); err != nil {
+				jsonErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			id, err = s.store.NodeAddBMC(uc.TenantID, in.Name, in.Host, in.BMCUser, in.BMCPass, in.ParentServer)
+		} else {
+			if in.TokenID == "" || in.Secret == "" {
+				jsonErr(w, http.StatusBadRequest, "TokenID+Secret verplicht voor Proxmox-node (of geef BMCUser voor IPMI)")
+				return
+			}
+			id, err = s.store.NodeAdd(uc.TenantID, in.Name, in.Host, in.TokenID, in.Secret)
+		}
+		if err != nil {
+			jsonErr(w, err2code(err), err.Error())
+			return
+		}
+		jsonOK(w, map[string]any{"ok": true, "node_id": id})
+	case http.MethodDelete:
+		if !s.csrfCheck(r) {
+			jsonErr(w, http.StatusForbidden, "CSRF-check mislukt")
+			return
+		}
+		var in struct{ ID int64 }
+		if err := readJSON(r, &in); err != nil {
+			jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+			return
+		}
+		n, err := s.store.NodeDelete(uc.TenantID, in.ID)
+		if err != nil || n == 0 {
+			jsonErr(w, 404, "node niet gevonden")
+			return
+		}
+		jsonOK(w, map[string]any{"ok": true})
+	default:
+		jsonErr(w, http.StatusMethodNotAllowed, "GET/POST/DELETE")
+	}
+}
+
+func (s *Server) checkNodeQuota(tenantID int64) error {
+	t, err := s.store.TenantLicense(tenantID)
+	if err != nil {
+		return fmt.Errorf("licentie onbekend")
+	}
+	if t.Status != "active" && t.NodesLimit == 0 {
+		return fmt.Errorf("geen actieve licentie — activeer eerst een NodeLane-licentie")
+	}
+	count, err := s.store.NodeCount(tenantID)
+	if err != nil {
+		return err
+	}
+	if t.NodesLimit > 0 && count >= t.NodesLimit {
+		return fmt.Errorf("node-limiet bereikt (%d) — koop extra nodes", t.NodesLimit)
+	}
+	return nil
+}
+
+func (s *Server) handleNodeSync(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	if r.Method != http.MethodPost {
+		jsonErr(w, http.StatusMethodNotAllowed, "POST alleen")
+		return
+	}
+	if !s.csrfCheck(r) {
+		jsonErr(w, http.StatusForbidden, "CSRF-check mislukt")
+		return
+	}
+	var in struct {
+		NodeID   int64 `json:"node_id"`
+		TenantID int64 `json:"tenant_id"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	if in.TenantID != 0 && in.TenantID != uc.TenantID {
+		jsonErr(w, http.StatusForbidden, "verkeerde tenant")
+		return
+	}
+	// run sync in this request tenant scope
+	lastTenant = uc.TenantID
+	res, err := s.NodeSync(in.NodeID)
+	if err != nil {
+		jsonErr(w, 502, err.Error())
+		return
+	}
+	jsonOK(w, res)
+}
+
+// ---------- servers ----------
+
+func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	servers, err := s.store.ServerList(uc.TenantID, 300)
+	if err != nil {
+		jsonErr(w, 500, "db fout")
+		return
+	}
+	jsonOK(w, map[string]any{"servers": servers})
+}
+
+func (s *Server) handleServerAction(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	if r.Method != http.MethodPost || !s.csrfCheck(r) {
+		jsonErr(w, http.StatusBadRequest, "POST + CSRF vereist")
+		return
+	}
+	var in struct {
+		ServerID int64  `json:"server_id"`
+		Action   string `json:"action"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	res, err := s.doServerAction(uc.TenantID, in.ServerID, in.Action)
+	if err != nil {
+		jsonErr(w, err2code(err), err.Error())
+		return
+	}
+	jsonOK(w, res)
+}
+
+// ---------- bmc ----------
+
+func (s *Server) handleBMCAction(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	if r.Method != http.MethodPost || !s.csrfCheck(r) {
+		jsonErr(w, http.StatusBadRequest, "POST + CSRF vereist")
+		return
+	}
+	var in struct {
+		NodeID int64  `json:"node_id"`
+		Action string `json:"action"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	res, err := s.BMCAction(uc.TenantID, in.NodeID, in.Action)
+	if err != nil {
+		// output may carry partial diagnostics; return with 502 but include it
+		w.WriteHeader(502)
+		jsonOK(w, map[string]any{"error": err.Error(), "result": res})
+		return
+	}
+	jsonOK(w, res)
+}
+
+// ---------- license ----------
+
+func (s *Server) handleLicenseStatus(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	t, err := s.store.TenantLicense(uc.TenantID)
+	if err != nil {
+		jsonErr(w, 500, "tenant onbekend")
+		return
+	}
+	count, _ := s.store.NodeCount(uc.TenantID)
+	jsonOK(w, map[string]any{
+		"instance_key": t.InstanceKey, "status": t.Status,
+		"nodes_in_use": count, "nodes_limit": t.NodesLimit,
+	})
+}
+
+// ---------- api keys ----------
+
+func (s *Server) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	if !s.csrfCheck(r) && r.Method != http.MethodGet {
+		jsonErr(w, http.StatusForbidden, "CSRF-check mislukt")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		keys, err := s.store.APIKeyList(uc.TenantID)
+		if err != nil {
+			jsonErr(w, 500, "db fout")
+			return
+		}
+		jsonOK(w, map[string]any{"keys": keys})
+	case http.MethodPost:
+		var in struct{ Name string }
+		if err := readJSON(r, &in); err != nil {
+			jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+			return
+		}
+		raw, rec, err := s.store.APIKeyCreate(uc.TenantID, in.Name)
+		if err != nil {
+			jsonErr(w, 500, "key fout")
+			return
+		}
+		jsonOK(w, map[string]any{"key": raw, "record": rec}) // raw shown once
+	case http.MethodDelete:
+		var in struct{ ID int64 }
+		if err := readJSON(r, &in); err != nil {
+			jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+			return
+		}
+		ok, err := s.store.APIKeyRevoke(uc.TenantID, in.ID)
+		if err != nil || !ok {
+			jsonErr(w, 404, "key niet gevonden")
+			return
+		}
+		jsonOK(w, map[string]any{"ok": true})
+	default:
+		jsonErr(w, http.StatusMethodNotAllowed, "GET/POST/DELETE")
+	}
+}
+
+// ---------- static ----------
+
+func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	// serve embedded web/dist with SPA fallback
+	sub, err := fs.Sub(webFS, "web/dist")
+	if err != nil {
+		jsonErr(w, 500, "assets fout")
+		return
+	}
+	path := strings.TrimPrefix(r.URL.Path, "/")
+	if path == "" {
+		path = "index.html"
+	}
+	data, err := fs.ReadFile(sub, path)
+	if err != nil {
+		// SPA fallback
+		data, err = fs.ReadFile(sub, "index.html")
+		if err != nil {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(offlineIndexHTML))
+			return
+		}
+		path = "index.html"
+	}
+	ct := "text/plain; charset=utf-8"
+	switch {
+	case strings.HasSuffix(path, ".html"):
+		ct = "text/html; charset=utf-8"
+	case strings.HasSuffix(path, ".css"):
+		ct = "text/css; charset=utf-8"
+	case strings.HasSuffix(path, ".js"):
+		ct = "application/javascript"
+	case strings.HasSuffix(path, ".svg"):
+		ct = "image/svg+xml"
+	case strings.HasSuffix(path, ".png"):
+		ct = "image/png"
+	case strings.HasSuffix(path, ".ico"):
+		ct = "image/x-icon"
+	case strings.HasSuffix(path, ".woff2"):
+		ct = "font/woff2"
+	}
+	w.Header().Set("Content-Type", ct)
+	_, _ = w.Write(data)
+}
+
+const offlineIndexHTML = `<!doctype html><html><head><meta charset="utf-8"><title>NodeLane</title>
+<style>body{font-family:system-ui;background:#0b1220;color:#dbe7ff;display:grid;place-items:center;min-height:100vh;margin:0}
+.c{text-align:center;padding:2rem}h1{font-size:2rem;margin:.2em 0}p{color:#8aa3cf}code{background:#16223c;padding:.2em .45em;border-radius:6px}</style></head>
+<body><div class="c"><h1>⚡ NodeLane</h1><p>Dashboard-assets nog niet gebouwd.</p>
+<p>Voer <code>nodelane-web build</code> uit of gebruik <code>/api/health</code> en de REST-API.</p>
+<p><code>curl -H "Authorization: Bearer nlk_…" https://host/api/v1/nodes</code></p></div></body></html>`
+
+// ---------- helpers ----------
+
+type jsonBody struct{ raw io.ReadCloser }
+
+func readJSON(r *http.Request, v any) error {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if len(strings.TrimSpace(string(body))) == 0 {
+		return errors.New("lege body")
+	}
+	return json.Unmarshal(body, v)
+}
+
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.SplitN(xff, ",", 2)
+		return strings.TrimSpace(parts[0])
+	}
+	return r.RemoteAddr
+}
+
+func isSecureReq(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return r.Header.Get("X-Forwarded-Proto") == "https"
+}
+
+func (s *Server) csrfCheck(r *http.Request) bool {
+	uc := s.getUser(r)
+	if uc == nil {
+		return false
+	}
+	tok := r.Header.Get("X-NL-CSRF")
+	if tok == "" {
+		return false
+	}
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		return false
+	}
+	return ctEqual(csrfFor(c.Value), tok)
+}
+
+func authRequired(s *Server, w http.ResponseWriter, r *http.Request) *AuthContext {
+	uc := s.getUser(r)
+	if uc == nil {
+		jsonErr(w, http.StatusUnauthorized, "niet ingelogd")
+		return nil
+	}
+	return uc
+}
+
+func err2code(err error) int {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "niet gevonden"), strings.Contains(msg, "ongeldig"):
+		return http.StatusBadRequest
+	case strings.Contains(msg, "limiet"), strings.Contains(msg, "licentie"):
+		return http.StatusPaymentRequired
+	case strings.Contains(msg, "bestaat al"), strings.Contains(msg, "duplicate"):
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+// apiAuthWrap guards public API routes with license keys.
+func (s *Server) apiAuthWrap(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		if auth == "" {
+			auth = r.Header.Get("X-API-Key")
+		}
+		auth = strings.TrimPrefix(auth, "Bearer ")
+		if auth == "" {
+			jsonErr(w, http.StatusUnauthorized, "API-key vereist (Authorization: Bearer nlk_…)")
+			return
+		}
+		tenantID, keyName, err := s.store.APIKeyAuth(auth)
+		if err != nil {
+			jsonErr(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), ctxKeyCtx, &AuthContext{TenantID: tenantID, Role: "api", Email: keyName}))
+		next(w, r)
+	}
+}
+
+// public api handlers
+
+func (s *Server) apiNodes(w http.ResponseWriter, r *http.Request) {
+	uc := authFrom(r)
+	nodes, err := s.store.NodeList(uc.TenantID)
+	if err != nil {
+		jsonErr(w, 500, "db fout")
+		return
+	}
+	jsonOK(w, map[string]any{"nodes": nodes})
+}
+
+func (s *Server) apiServers(w http.ResponseWriter, r *http.Request) {
+	uc := authFrom(r)
+	servers, err := s.store.ServerList(uc.TenantID, 300)
+	if err != nil {
+		jsonErr(w, 500, "db fout")
+		return
+	}
+	jsonOK(w, map[string]any{"servers": servers})
+}
+
+func (s *Server) apiServerAction(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonErr(w, http.StatusMethodNotAllowed, "POST alleen")
+		return
+	}
+	uc := authFrom(r)
+	var in struct {
+		ServerID int64  `json:"server_id"`
+		Action   string `json:"action"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	res, err := s.doServerAction(uc.TenantID, in.ServerID, in.Action)
+	if err != nil {
+		jsonErr(w, err2code(err), err.Error())
+		return
+	}
+	jsonOK(w, res)
+}
+
+func (s *Server) apiBMCAction(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonErr(w, http.StatusMethodNotAllowed, "POST alleen")
+		return
+	}
+	uc := authFrom(r)
+	var in struct {
+		NodeID int64  `json:"node_id"`
+		Action string `json:"action"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	res, err := s.BMCAction(uc.TenantID, in.NodeID, in.Action)
+	if err != nil {
+		w.WriteHeader(502)
+		jsonOK(w, map[string]any{"error": err.Error(), "result": res})
+		return
+	}
+	jsonOK(w, res)
+}

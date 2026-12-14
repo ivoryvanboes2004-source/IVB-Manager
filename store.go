@@ -1,0 +1,435 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+var ctxWith = context.WithValue
+
+func contextWith(ctx context.Context, k, v any) context.Context {
+	return ctxWith(ctx, k, v)
+}
+
+type Store struct {
+	db         *sql.DB
+	lastTenant int64
+	mu         syncMutex
+}
+
+// tiny wrapper so we can swap later
+type syncMutex = dummyMutex
+
+type dummyMutex struct{}
+
+func (dummyMutex) Lock()   {}
+func (dummyMutex) Unlock() {}
+
+func OpenStore(dsn string) (*Store, error) {
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(20)
+	db.SetMaxIdleConns(10)
+	db.SetConnMaxLifetime(time.Hour)
+	if err := db.Ping(); err != nil {
+		return nil, fmt.Errorf("postgres: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+// ================= Auth / tenants =================
+
+type Tenant struct {
+	ID           int64
+	Name         string
+	Status       string
+	InstanceKey  string
+	NodesLimit   int
+	PaidUntil    time.Time
+	PricePerNode float64
+	Currency     string
+}
+
+func (s *Store) CreateTenant(name string) (int64, error) {
+	var id int64
+	err := s.db.QueryRow(`INSERT INTO tenants (name) VALUES ($1) RETURNING id`, name).Scan(&id)
+	return id, err
+}
+
+func (s *Store) CreateUser(tenantID int64, email, passwordHash, role string) (int64, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if !validEmail(email) {
+		return 0, errors.New("ongeldig e-mailadres")
+	}
+	var id int64
+	err := s.db.QueryRow(`INSERT INTO users (tenant_id, email, password_hash, role) VALUES ($1,$2,$3,$4) RETURNING id`,
+		tenantID, email, passwordHash, role).Scan(&id)
+	return id, err
+}
+
+func (s *Store) UserByEmail(email string) (id, tenantID int64, pwHash, role string, err error) {
+	err = s.db.QueryRow(`SELECT id, tenant_id, password_hash, role FROM users WHERE lower(email)=$1`,
+		strings.ToLower(strings.TrimSpace(email))).Scan(&id, &tenantID, &pwHash, &role)
+	if err == sql.ErrNoRows {
+		return 0, 0, "", "", errors.New("gebruiker niet gevonden")
+	}
+	return
+}
+
+func (s *Store) UserTenant(userID int64) (int64, string, error) {
+	var tenantID int64
+	var email string
+	err := s.db.QueryRow(`SELECT tenant_id, email FROM users WHERE id=$1`, userID).Scan(&tenantID, &email)
+	return tenantID, email, err
+}
+
+type Session struct {
+	TenantID  int64
+	UserID    int64
+	Role      string
+	UserEmail string
+}
+
+func (s *Store) SessionCreate(userID, tenantID int64, role string, ttl time.Duration) (token string, err error) {
+	token = randToken(32)
+	_, err = s.db.Exec(`INSERT INTO sessions (token, user_id, tenant_id, role, expires_at) VALUES ($1,$2,$3,$4, now() + $5::interval)`,
+		token, userID, tenantID, role, fmt.Sprintf("%d seconds", int(ttl.Seconds())))
+	return token, err
+}
+
+func (s *Store) SessionLookup(token string) (Session, error) {
+	var sess Session
+	err := s.db.QueryRow(`
+		SELECT se.tenant_id, se.user_id, se.role, u.email
+		FROM sessions se JOIN users u ON u.id = se.user_id
+		WHERE se.token = $1 AND se.expires_at > now()`,
+		token).Scan(&sess.TenantID, &sess.UserID, &sess.Role, &sess.UserEmail)
+	if err == sql.ErrNoRows {
+		return sess, errors.New("session expired")
+	}
+	return sess, err
+}
+
+func (s *Store) SessionDelete(token string) error {
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE token=$1`, token)
+	return err
+}
+
+// CSRF token per session (random, stored; front-end echoes it in header)
+// For simplicity derived from session token hash: H(token+"csrf")
+func csrfFor(token string) string { return hashHex(token + "|csrf") }
+
+// ================= Nodes =================
+
+type Node struct {
+	ID        int64
+	TenantID  int64
+	Name      string
+	Host      string
+	Status    string
+	CoreCount int
+	// secrets never leave this struct sealed-side
+	TokenID  string
+	Secret   string // stored sealed in prod
+	NodeType string // "proxmox" or "bmc"
+	BMCUser  string
+	BMCPass  string
+}
+
+func (s *Store) NodeAdd(tenantID int64, name, host, tokenID, secret string) (int64, error) {
+	if !validHost(host) {
+		return 0, errors.New("ongeldig host-adres")
+	}
+	var id int64
+	err := s.db.QueryRow(`INSERT INTO nodes (tenant_id, name, host, token_id, secret, node_type) VALUES ($1,$2,$3,$4,$5,'proxmox') RETURNING id`,
+		tenantID, safeStr(name, 80), strings.TrimSpace(host), safeStr(tokenID, 120), seal(secret)).Scan(&id)
+	return id, err
+}
+
+func (s *Store) NodeAddBMC(tenantID int64, name, bmcHost, bmcUser, bmcPass, parentServer string) (int64, error) {
+	if !validHost(bmcHost) {
+		return 0, errors.New("ongeldig BMC-adres")
+	}
+	var id int64
+	err := s.db.QueryRow(`INSERT INTO nodes (tenant_id, name, host, node_type, bmc_user, bmc_pass, parent_server) VALUES ($1,$2,$3,'bmc',$4,$5,$6) RETURNING id`,
+		tenantID, safeStr(name, 80), strings.TrimSpace(bmcHost), seal(bmcUser), seal(bmcPass), safeStr(parentServer, 120)).Scan(&id)
+	return id, err
+}
+
+func (s *Store) NodeList(tenantID int64) ([]Node, error) {
+	rows, err := s.db.Query(`SELECT id, name, host, status, core_count, node_type FROM nodes WHERE tenant_id=$1 ORDER BY id`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Node
+	for rows.Next() {
+		var n Node
+		if err := rows.Scan(&n.ID, &n.Name, &n.Host, &n.Status, &n.CoreCount, &n.NodeType); err != nil {
+			return nil, err
+		}
+		n.TenantID = tenantID
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) NodeCount(tenantID int64) (int, error) {
+	var c int
+	err := s.db.QueryRow(`SELECT count(*) FROM nodes WHERE tenant_id=$1`, tenantID).Scan(&c)
+	return c, err
+}
+
+func (s *Store) NodeSecret(tenantID, nodeID int64) (name, host, tokenID, secretOpen string, err error) {
+	var sealed string
+	err = s.db.QueryRow(`SELECT name, host, token_id, secret FROM nodes WHERE id=$1 AND tenant_id=$2 AND node_type='proxmox'`, nodeID, tenantID).
+		Scan(&name, &host, &tokenID, &sealed)
+	if err != nil {
+		return
+	}
+	secretOpen = unseal(sealed)
+	return
+}
+
+func (s *Store) NodeBMCSecret(tenantID, nodeID int64) (name, bmcHost, user, pass string, err error) {
+	var su, sp string
+	err = s.db.QueryRow(`SELECT name, host, bmc_user, bmc_pass FROM nodes WHERE id=$1 AND tenant_id=$2 AND node_type='bmc'`, nodeID, tenantID).
+		Scan(&name, &bmcHost, &su, &sp)
+	if err != nil {
+		return
+	}
+	user, pass = unseal(su), unseal(sp)
+	return
+}
+
+func (s *Store) NodeDelete(tenantID, nodeID int64) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM nodes WHERE id=$1 AND tenant_id=$2`, nodeID, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, err
+}
+
+// ================= Servers (VMs) =================
+
+type VmServer struct {
+	ID         int64
+	TenantID   int64
+	NodeID     int64
+	PveMember  string
+	VmID       int
+	Name       string
+	Status     string
+	Cores      int
+	MemoryMB   int
+	DiskGB     int64
+	IPAddress  string
+	AssignedTo int64 // nullable in DB; 0 = nobody
+}
+
+func (s *Store) ServersUpsertFromPVE(tenantID, nodeID int64, vms []VmResource, now time.Time) (inserted, updated int, err error) {
+	for _, vm := range vms {
+		if vm.VMID == 0 {
+			continue
+		}
+		var id int64
+		err := s.db.QueryRow(`INSERT INTO servers (tenant_id, node_id, vmid, name, status, pve_member, updated_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)
+			ON CONFLICT (tenant_id, node_id, vmid) DO UPDATE SET name=EXCLUDED.name,
+			  status=EXCLUDED.status, pve_member=EXCLUDED.pve_member, updated_at=EXCLUDED.updated_at
+			RETURNING id, (xmax = 0) AS inserted`,
+			tenantID, nodeID, vm.VMID, vm.Name, vm.Status, vm.Node, now).Scan(&id, &insertedOne)
+		if err != nil {
+			return inserted, updated, err
+		}
+		if insertedOne {
+			inserted++
+		} else {
+			updated++
+		}
+	}
+	return inserted, updated, nil
+}
+
+var insertedOne bool
+
+func (s *Store) ServerList(tenantID int64, limit int) ([]VmServer, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := s.db.Query(`SELECT id, node_id, COALESCE(pve_member,''), vmid, COALESCE(name,''), COALESCE(status,''), COALESCE(cores,0), COALESCE(memory_mb,0), COALESCE(disk_gb,0), COALESCE(ip_address,''), COALESCE(assigned_to,0)
+		FROM servers WHERE tenant_id=$1 ORDER BY node_id, vmid LIMIT $2`, tenantID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []VmServer{}
+	for rows.Next() {
+		var sv VmServer
+		var nodeID int64
+		if err := rows.Scan(&sv.ID, &nodeID, &sv.PveMember, &sv.VmID, &sv.Name, &sv.Status, &sv.Cores, &sv.MemoryMB, &sv.DiskGB, &sv.IPAddress, &sv.AssignedTo); err != nil {
+			return nil, err
+		}
+		sv.TenantID = tenantID
+		sv.NodeID = nodeID
+		out = append(out, sv)
+	}
+	return out, rows.Err()
+}
+
+// server action with ownership check
+func (s *Store) ServerOfTenant(tenantID, serverID int64) (VmServer, error) {
+	var sv VmServer
+	var nodeID int64
+	err := s.db.QueryRow(`SELECT id, node_id, COALESCE(pve_member,''), vmid, COALESCE(name,''), COALESCE(status,'') FROM servers WHERE id=$1 AND tenant_id=$2`, serverID, tenantID).
+		Scan(&sv.ID, &nodeID, &sv.PveMember, &sv.VmID, &sv.Name, &sv.Status)
+	sv.TenantID = tenantID
+	sv.NodeID = nodeID
+	return sv, err
+}
+
+func (s *Store) ServerSetStatus(tenantID, serverID int64, status string) error {
+	_, err := s.db.Exec(`UPDATE servers SET status=$3, updated_at=now() WHERE id=$1 AND tenant_id=$2`, serverID, tenantID, status)
+	return err
+}
+
+// ================= Licensing =================
+
+func (s *Store) LicenseGet(tenantID int64) (Tenant, error) { return s.tenantLicenseImpl(tenantID) }
+
+func (s *Store) TenantLicense(tenantID int64) (Tenant, error) {
+	return s.tenantLicenseImpl(tenantID)
+}
+
+func (s *Store) tenantLicenseImpl(tenantID int64) (Tenant, error) {
+	var t Tenant
+	var paidUntil sql.NullTime
+	err := s.db.QueryRow(`SELECT id, name, status, instance_key, nodes_limit, paid_until, price_per_node, currency FROM tenants WHERE id=$1`, tenantID).
+		Scan(&t.ID, &t.Name, &t.Status, &t.InstanceKey, &t.NodesLimit, &paidUntil, &t.PricePerNode, &t.Currency)
+	if paidUntil.Valid {
+		t.PaidUntil = paidUntil.Time
+	}
+	return t, err
+}
+
+func (s *Store) LicenseHeartbeat(instanceKey, plan string, nodes int) (status string, nodesLimit int, err error) {
+	err = s.db.QueryRow(`UPDATE tenants SET last_heartbeat=now(), nodes_limit=$2, plan=$3 WHERE instance_key=$1 RETURNING status, nodes_limit`,
+		instanceKey, nodes, plan).Scan(&status, &nodesLimit)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "unknown", 0, errors.New("onbekende installatie")
+	}
+	return
+}
+
+func (s *Store) InstanceKeyExists(key string) (bool, error) {
+	var exists bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM tenants WHERE instance_key=$1)`, key).Scan(&exists)
+	return exists, err
+}
+
+func (s *Store) TenantSetInstanceKey(tenantID int64, key string) error {
+	_, err := s.db.Exec(`UPDATE tenants SET instance_key=$2, license_status='active', license_started_at=now() WHERE id=$1`, tenantID, key)
+	return err
+}
+
+// ================= API keys =================
+
+type APIKey struct {
+	ID        int64
+	TenantID  int64
+	Name      string
+	Prefix    string
+	Hash      string
+	CreatedAt time.Time
+	LastUsed  *time.Time
+	Revoked   bool
+}
+
+func (s *Store) APIKeyCreate(tenantID int64, name string) (key string, rec APIKey, err error) {
+	name = safeStr(name, 60)
+	if name == "" {
+		name = "api-key"
+	}
+	raw := "nlk_" + randToken(24)
+	hash := hashHex(raw)
+	prefix := raw[:10]
+	var id int64
+	err = s.db.QueryRow(`INSERT INTO api_keys (tenant_id, name, prefix, key_hash) VALUES ($1,$2,$3,$4) RETURNING id, created_at`,
+		tenantID, name, prefix, hash).Scan(&id, &rec.CreatedAt)
+	if err != nil {
+		return "", rec, err
+	}
+	rec.ID, rec.TenantID, rec.Name, rec.Prefix, rec.Hash = id, tenantID, name, prefix, hash
+	return raw, rec, nil
+}
+
+func (s *Store) APIKeyAuth(rawKey string) (int64, string, error) {
+	if !strings.HasPrefix(rawKey, "nlk_") {
+		return 0, "", errors.New("geen geldige key")
+	}
+	var tenantID int64
+	var name string
+	err := s.db.QueryRow(`SELECT tenant_id, name FROM api_keys WHERE key_hash=$1 AND revoked=false`, hashHex(rawKey)).Scan(&tenantID, &name)
+	if err != nil {
+		return 0, "", errors.New("geen geldige key")
+	}
+	_, err = s.db.Exec(`UPDATE api_keys SET last_used=now() WHERE key_hash=$1`, hashHex(rawKey))
+	return tenantID, name, err
+}
+
+func (s *Store) APIKeyList(tenantID int64) ([]APIKey, error) {
+	rows, err := s.db.Query(`SELECT id, name, prefix, created_at, last_used, revoked FROM api_keys WHERE tenant_id=$1 ORDER BY id DESC`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []APIKey{}
+	for rows.Next() {
+		var k APIKey
+		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &k.CreatedAt, &k.LastUsed, &k.Revoked); err != nil {
+			return nil, err
+		}
+		k.TenantID = tenantID
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) APIKeyRevoke(tenantID, keyID int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE api_keys SET revoked=true WHERE id=$1 AND tenant_id=$2`, keyID, tenantID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ================= Server assignment (to reseller customers) =================
+
+func (s *Store) ServerAssign(tenantID, serverID, customerID int64) (bool, error) {
+	var ok bool
+	err := s.db.QueryRow(`UPDATE servers SET assigned_to=$3 WHERE id=$1 AND tenant_id=$2 RETURNING true`, serverID, tenantID, customerID).Scan(&ok)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return ok, err
+}
+
+// ================= JSON marshal helpers =================
+
+func marshalJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+var _ = marshalJSON

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IVB Manager — VPS-hostingpanel voor Proxmox</title>
+<meta name="description" content="Self-hosted VPS-hostingpaneel voor Proxmox-clusters: provisioning, power-acties, IPMI/BMC, licenties en REST-API. €2,50 per node per maand.">
+<style>
+:root{--bg:#0b1020;--panel:#111936;--line:#1e2a52;--ink:#e7ecff;--mut:#8ea0c9;--acc:#4f7cff;--ok:#35c27a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,Segoe UI,Roboto,sans-serif}
+a{color:var(--acc);text-decoration:none}
+.wrap{max-width:980px;margin:0 auto;padding:0 22px}
+header{display:flex;align-items:center;gap:14px;padding:18px 22px;background:var(--panel);border-bottom:1px solid var(--line)}
+.logo{font-weight:800;letter-spacing:.3px}
+header nav{margin-left:auto;display:flex;gap:18px;align-items:center}
+.btn{background:var(--acc);color:#fff;padding:9px 16px;border-radius:9px;font-weight:700}
+.btn.sec{background:#243160}
+.hero{padding:64px 0 40px;text-align:center}
+h1{font-size:40px;margin:0 0 14px;line-height:1.15}
+.sub{color:var(--mut);font-size:19px;max-width:660px;margin:0 auto 28px}
+.badge{display:inline-block;background:#182348;border:1px solid var(--line);border-radius:99px;padding:5px 14px;font-size:13px;color:var(--mut);margin:0 4px 8px}
+.features{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px;margin:44px 0}
+.f{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px}
+.f b{display:block;font-size:16.5px;margin-bottom:6px}
+.f p{color:var(--mut);font-size:14.5px;margin:0}
+.price{background:linear-gradient(135deg,#182a5c,#111936);border:1px solid var(--line);border-radius:18px;padding:34px;text-align:center;margin:30px 0}
+.price b{font-size:42px}
+pre{background:#0a0f24;border:1px solid var(--line);border-radius:12px;padding:16px;overflow:auto;font-size:13.5px;text-align:left}
+footer{border-top:1px solid var(--line);margin-top:50px;padding:26px 0 40px;color:var(--mut);font-size:14px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:720px){.grid2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">⬢ IVB Manager</div>
+  <nav>
+    <a href="#features">Features</a>
+    <a href="#price">Prijzen</a>
+    <a href="https://github.com/ivoryvanboes2004-source/IVB-Manager" class="btn sec">GitHub</a>
+    <a href="https://portal.ivb-netwerk.nl" class="btn">Licentie kopen</a>
+  </nav>
+</header>
+
+<div class="wrap">
+  <section class="hero">
+    <h1>Verkoop VPS op je eigen hardware.<br>Wij doen de rest.</h1>
+    <p class="sub">IVB Manager is een self-hosted hostingpaneel voor Proxmox-clusters — provisioning, power-acties, IPMI/BMC, licenties en REST-API. Jouw data, jouw servers.</p>
+    <span class="badge">Made for Proxmox</span>
+    <span class="badge">IPMI built-in</span>
+    <span class="badge">REST-API</span>
+    <span class="badge">Self-hosted</span>
+  </section>
+
+  <section class="features" id="features">
+    <div class="f"><b>🖥️ Proxmox first-class</b><p>Cluster-bewuste sync, veilige API-token-auth, power-acties per PVE-member. Geen plugins nodig.</p></div>
+    <div class="f"><b>📦 Provisioning</b><p>Cloud-init templates en geautomatiseerde provisioning-flow (bestel → VM).</p></div>
+    <div class="f"><b>🔐 IPMI/BMC</b><p>Koppeling op management-VLAN. Publieke BMCs worden actief geweigerd — veilig by design.</p></div>
+    <div class="f"><b>🔌 REST-API</b><p>Alle functies via Bearer-keys. Klantportaal, facturatie of eigen tools — koppel alles.</p></div>
+    <div class="f"><b>🛡️ Security</b><p>PBKDF2-210k, secrets-sealing, CSRF, HSTS/CSP. Jouw klantdata blijft op jouw server.</p></div>
+    <div class="f"><b>🧭 Simpel beheer</b><p>Lichte Go-binary + PostgreSQL. Binnen 5 minuten draaiend via install.sh.</p></div>
+  </section>
+
+  <section class="price" id="price">
+    <b>€2,50</b><span style="color:var(--mut)"> / node / maand</span>
+    <p style="color:var(--mut);max-width:520px;margin:10px auto 18px">Onbeperkt aantal VM's, installaties en API-calls. Betaal alleen voor de hardware die je koppelt. Licenties en beheer via portal.ivb-netwerk.nl.</p>
+    <a href="https://portal.ivb-netwerk.nl" class="btn">Start met huren →</a>
+  </section>
+
+  <div class="grid2">
+    <div class="f" style="grid-column:1/-1"><b>Snelstart</b>
+<pre>sudo NODELANE_PG_PW=… NODELANE_LICENSE_SECRET=… NODELANE_SEAL_KEY=… ./install.sh</pre>
+    </div>
+  </div>
+
+  <footer>
+    © 2026 IVB Network · IVB Manager wordt verhuurd per node · <a href="https://portal.ivb-netwerk.nl">portal.ivb-netwerk.nl</a> · <a href="https://github.com/ivoryvanboes2004-source/IVB-Manager">GitHub</a>
+  </footer>
+</div>
+</body>
+</html>

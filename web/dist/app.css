@@ -539,8 +539,12 @@ tr:last-child td{border-bottom:0}
 /* ============================================================
    § 16 · Auth (bestaande split-screen)
    ============================================================ */
+body.auth .c-sidebar{display:none}
+body.auth .c-version{display:none}
+body.auth .c-main{padding:0}
 body.auth main{max-width:none;margin:0;padding:0}
-.auth{display:grid;grid-template-columns:1.05fr 1fr;min-height:calc(100vh - 61px)}
+body.auth{background:linear-gradient(160deg,#0b1436 0%,#101b4d 55%,#1a1660 100%)}
+.auth{display:grid;grid-template-columns:1.05fr 1fr;min-height:100vh}
 .auth-brand{
   position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:center;
   padding:60px 64px;
@@ -745,6 +749,50 @@ footer.appfoot{color:var(--mut-2);font-size:12px;text-align:center;padding:20px 
   .c-tenantsub{display:none}
   .c-main{padding:18px 16px 16px}
 }
-@media (prefers-reduced-motion:reduce){.c-shell,.c-sidebar,.c-nav__item,.c-nav__ico,.c-iconbtn{transition:none}}
+@media (prefers-reduced-motion:reduce){.c-shell,.c-sidebar,.c-nav__item,.c-nav__ico,.c-iconbtn{transition:none}}\n\n
+/* ============================================================
+   § 101 · DASHBOARD + SERVER-KAARTEN + INSTELLINGEN-HUB (UI 3.2)
+   ============================================================ */
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:760px){.grid2{grid-template-columns:1fr}}
+.dash-grid .card{display:flex;flex-direction:column;gap:8px}
+.kv-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line)}
+.kv-row:last-of-type{border-bottom:0}
+
+/* server-kaarten */
+.srv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.srv-card{
+  --acc:var(--acc);background:var(--panel);border:1px solid var(--line);border-radius:var(--r-lg);
+  padding:14px 16px;display:flex;flex-direction:column;gap:10px;
+  backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur);
+  box-shadow:var(--shadow-1);transition:transform var(--t) var(--ease),box-shadow var(--t),border-color var(--t);
+}
+.srv-card:hover{transform:translateY(-2px);box-shadow:var(--shadow-2),var(--glow-acc);border-color:var(--line-2)}
+.srv-card.is-on{border-color:rgba(52,216,139,.25)}
+.srv-head{display:flex;align-items:center;gap:9px}
+.srv-name{font-weight:700;font-size:14.5px;line-height:1.2;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.srv-name .srv-node{display:block;font-weight:500;font-size:11.5px;color:var(--mut);margin-top:1px}
+.srv-dot{width:9px;height:9px;border-radius:50%;flex:0 0 9px}
+.srv-dot.on{background:var(--grad-ok);box-shadow:0 0 10px rgba(52,216,139,.65)}
+.srv-dot.off{background:var(--mut-2);opacity:.7}
+.srv-specs{display:flex;flex-wrap:wrap;gap:6px;font-size:12px;color:var(--mut)}
+.srv-specs span{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:8px;padding:3px 8px}
+.p-actions{display:flex;gap:6px;margin-top:auto}
+.p-actions .mini{display:inline-grid;place-items:center;width:30px;height:30px;padding:0}
+
+/* instellingen-hub */
+.set-hub{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px}
+@media (max-width:760px){.set-hub{grid-template-columns:1fr}}
+.set-tile{
+  display:flex;align-items:center;gap:12px;padding:14px 16px;border-radius:var(--r-lg);
+  background:var(--panel);border:1px solid var(--line);text-decoration:none;color:var(--ink);
+  backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur);
+  transition:transform var(--t) var(--ease),box-shadow var(--t),border-color var(--t);
+}
+.set-tile:hover{transform:translateY(-2px);box-shadow:var(--shadow-2),var(--glow-acc);border-color:var(--line-2)}
+.set-ico{width:38px;height:38px;flex:0 0 38px;border-radius:11px;display:grid;place-items:center;color:#fff;background:var(--grad-acc);box-shadow:var(--glow-acc),inset 0 1px 0 rgba(255,255,255,.28)}
+.set-tile b{font-size:14px}
+.set-tile .hint{margin:2px 0 0}
+.set-arrow{margin-left:auto;color:var(--mut-2)}
 
 /* IVB-DESIGN-SYSTEM-v3 */

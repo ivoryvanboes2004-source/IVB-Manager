@@ -57,10 +57,11 @@ func (s *Server) NodeSync(nodeID int64) (map[string]any, error) {
 		_, _ = s.store.dbExec(`UPDATE nodes SET status='offline', last_sync=now() WHERE id=$1 AND tenant_id=$2`, nodeID, s.syncTenantID())
 		return nil, fmt.Errorf("proxmox VM-lijst: %w", err)
 	}
-	ins, upd, err := s.store.ServersUpsertFromPVE(s.syncTenantID(), nodeID, vms, time.Now())
+	ins, upd, err := s.store.ServersUpsertFromPVEMetrics(s.syncTenantID(), nodeID, vms, time.Now())
 	if err != nil {
 		return nil, err
 	}
+	_ = s.store.VpsMetricsSync(s.syncTenantID(), nodeID)
 	_, _ = s.store.dbExec(`UPDATE nodes SET status='online', core_count=$3, pve_version=$4, last_sync=now() WHERE id=$1 AND tenant_id=$2`,
 		nodeID, s.syncTenantID(), totalCores, pveVersionOf(ns))
 

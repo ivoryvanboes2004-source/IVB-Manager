@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -459,4 +460,82 @@ func (s *Store) TenantDescription(tenantID int64) (string, error) {
 func (s *Store) TenantUpdateProfile(tenantID int64, name, description string) error {
 	_, err := s.db.Exec(`UPDATE tenants SET name=$2, description=$3 WHERE id=$1`, tenantID, name, description)
 	return err
+}
+
+// ---------- dashboard ----------
+type DashStats struct {
+	Servers      int     `json:"servers"`
+	Running      int     `json:"running"`
+	Stopped      int     `json:"stopped"`
+	Nodes        int     `json:"nodes"`
+	NodesOnline  int     `json:"nodes_online"`
+	Customers    int     `json:"customers"`
+	Cores        int64   `json:"cores"`
+	MemoryGB     float64 `json:"memory_gb"`
+	DiskGB       int64   `json:"disk_gb"`
+	TrafficInGB  float64 `json:"traffic_in_gb"`
+	TrafficOutGB float64 `json:"traffic_out_gb"`
+	TrafficSince string  `json:"traffic_since"`
+}
+
+func (s *Store) DashboardStats(tenantID int64) (DashStats, error) {
+	var d DashStats
+	var memMB int64
+	err := s.db.QueryRow(`SELECT
+		COALESCE(SUM(cores),0), COALESCE(SUM(memory_mb),0), COALESCE(SUM(disk_gb),0),
+		COUNT(*) FILTER (WHERE status='running'), COUNT(*) FILTER (WHERE status='stopped'), COUNT(*)
+		FROM servers WHERE tenant_id=$1`, tenantID).
+		Scan(&d.Cores, &memMB, &d.DiskGB, &d.Running, &d.Stopped, &d.Servers)
+	if err != nil {
+		return d, err
+	}
+	d.MemoryGB = math.Round(float64(memMB)/1024*10) / 10
+	_ = s.db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER (WHERE status='online') FROM nodes WHERE tenant_id=$1`, tenantID).Scan(&d.Nodes, &d.NodesOnline)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM customers WHERE tenant_id=$1`, tenantID).Scan(&d.Customers)
+	return d, nil
+}
+
+// ServersUpsertFromPVEMetrics: zelfde als ServersUpsertFromPVE, maar vult ook cores/memory_mb/disk_gb/ip_address.
+func (s *Store) ServersUpsertFromPVEMetrics(tenantID, nodeID int64, vms []VmResource, now time.Time) (inserted, updated int, err error) {
+	for _, vm := range vms {
+		if vm.VMID == 0 {
+			continue
+		}
+		memMB := vm.MaxMem / (1024 * 1024)
+		diskGB := vm.MaxDisk / (1024 * 1024 * 1024)
+		var id int64
+		var insertedOne bool
+		err := s.db.QueryRow(`INSERT INTO servers (tenant_id, node_id, vmid, name, status, pve_member, cores, memory_mb, disk_gb, ip_address, updated_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'',$10)
+			ON CONFLICT (tenant_id, node_id, vmid) DO UPDATE SET name=EXCLUDED.name,
+			  status=EXCLUDED.status, pve_member=EXCLUDED.pve_member, cores=EXCLUDED.cores,
+			  memory_mb=EXCLUDED.memory_mb, disk_gb=EXCLUDED.disk_gb, updated_at=EXCLUDED.updated_at
+			RETURNING id, (xmax = 0) AS inserted`,
+			tenantID, nodeID, vm.VMID, vm.Name, vm.Status, vm.Node, vm.MaxCPU, memMB, diskGB, now).
+			Scan(&id, &insertedOne)
+		if err != nil {
+			return inserted, updated, err
+		}
+		if insertedOne {
+			inserted++
+		} else {
+			updated++
+		}
+	}
+	return inserted, updated, nil
+}
+
+// VpsMetricsSync spiegelt servers-metrics naar gekoppelde vps-rijen (klantportaal).
+func (s *Store) VpsMetricsSync(tenantID, nodeID int64) error {
+	_, err := s.dbExec(`UPDATE vps SET
+		name = sv.name, os = vps.os, status = sv.status,
+		cores = sv.cores, memory_mb = sv.memory_mb, disk_gb = sv.disk_gb, updated_at = now()
+		FROM servers sv
+		WHERE vps.tenant_id=$1 AND vps.server_id = sv.id AND sv.node_id=$2`, tenantID, nodeID)
+	return err
+}
+
+// ServerMetricsTenant: alle servers incl. metrics voor kaart-weergave.
+func (s *Store) ServerMetricsTenant(tenantID int64, limit int) ([]VmServer, error) {
+	return s.ServerList(tenantID, limit)
 }

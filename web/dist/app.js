@@ -101,37 +101,78 @@ views.registreer = async () => `
   </div>
 </div>`;
 
+views.dashboard = async () => {
+  const d = await api("/api/dashboard").catch(() => ({ stats: null }));
+  const t = d.stats || {};
+  const srv = await api("/api/servers").catch(() => ({ servers: [] }));
+  const top = (srv.servers || []).slice(0, 6);
+  return `
+<div class="pagehead">
+  <div><h1>Dashboard</h1><p class="ph-sub">Live overzicht van je cluster</p></div>
+</div>
+<div class="statrow">
+  <div class="glass-stat okglow"><div class="gs-top"><span class="gs-ico">🖥️</span><span class="gs-lab">Servers actief</span></div><b>${t.running ?? 0}<span style="font-size:14px;color:var(--mut2);font-weight:600"> / ${t.servers ?? 0}</span></b></div>
+  <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🧠</span><span class="gs-lab">vCPU</span></div><b>${t.cores ?? 0}</b></div>
+  <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🧩</span><span class="gs-lab">RAM</span></div><b>${t.memory_gb ?? 0}<span style="font-size:14px;color:var(--mut2);font-weight:600"> GB</span></b></div>
+  <div class="glass-stat"><div class="gs-top"><span class="gs-ico">💾</span><span class="gs-lab">Disk</span></div><b>${t.disk_gb ?? 0}<span style="font-size:14px;color:var(--mut2);font-weight:600"> GB</span></b></div>
+</div>
+<div class="grid2 dash-grid">
+  <div class="card">
+    <h2>Node-status</h2>
+    <div class="kv-row"><span class="mut">Nodes online</span><b>${t.nodes_online ?? 0} / ${t.nodes ?? 0}</b></div>
+    <div class="kv-row"><span class="mut">Klanten</span><b>${t.customers ?? 0}</b></div>
+    <a class="c-btn sec sm" href="#/nodes" style="margin-top:10px">Nodes beheren →</a>
+  </div>
+  <div class="card">
+    <h2>Recente machines</h2>
+    ${(top.length ? top.map((x) => `<div class="kv-row"><span>${esc(x.name || "vm-" + x.vmid)}</span>${pill(x.Status || x.status || "unknown")}</div>`).join("") : `<p class="hint">Nog geen machines gesynced.</p>`)}
+    <a class="c-btn sec sm" href="#/servers" style="margin-top:10px">Alle servers →</a>
+  </div>
+</div>`;
+};
+
 views.servers = async () => {
   const d = await api("/api/servers");
   const s = d.servers || [];
   const st = (x) => x.Status || x.status || "unknown";
   const run = s.filter((x) => st(x) === "running").length;
   const stop = s.filter((x) => st(x) === "stopped").length;
+  const memGB = (x) => x.MemoryMB || x.memory_mb || 0;
   return `
 <div class="pagehead">
-  <div><h1>Servers</h1><p class="ph-sub">Alle VM's in je cluster</p></div>
-  <button class="sec" id="b-sync">⟳ Sync nu</button>
+  <div><h1>Servers</h1><p class="ph-sub">${s.length} machines · ${run} actief</p></div>
+  <button class="c-btn sec" id="b-sync"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 5v6h-6"/></svg> Sync nu</button>
 </div>
 <div class="statrow">
   <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🖥️</span><span class="gs-lab">Totaal</span></div><b>${s.length}</b></div>
   <div class="glass-stat okglow"><div class="gs-top"><span class="gs-ico">●</span><span class="gs-lab">Running</span></div><b>${run}</b></div>
   <div class="glass-stat warnglow"><div class="gs-top"><span class="gs-ico">○</span><span class="gs-lab">Gestopt</span></div><b>${stop}</b></div>
 </div>
-<div class="card nopad"><div class="tscroll"><table>
-<thead><tr><th>VMID</th><th>Naam</th><th>Node</th><th>Status</th><th class="th-act">Power</th></tr></thead>
-<tbody>${s.map((x) => `
-<tr data-id="${x.id}">
-  <td class="mono">${x.vmid}</td>
-  <td class="tdname">${esc(x.name)}</td>
-  <td class="mut">${esc(x.pve_member || ("node " + x.node_id))}</td>
-  <td>${pill(st(x))}</td>
-  <td class="actions">
-    <button class="mini" data-act="start" title="Start">▶</button>
-    <button class="mini" data-act="stop" title="Stop">■</button>
-    <button class="mini" data-act="reboot" title="Reboot">⟳</button>
-    <button class="mini warnm" data-act="shutdown" title="Shutdown">⏻</button>
-  </td>
-</tr>`).join("") || `<tr><td colspan="5" class="empty">Geen servers — koppel een node en sync</td></tr>`}</tbody></table></div></div>`;
+<div class="srv-grid">
+${s.map((x) => {
+  const on = st(x) === "running";
+  return `
+  <div class="srv-card${on ? " is-on" : ""}" data-id="${x.id}">
+    <div class="srv-head">
+      <span class="srv-dot.${on ? "on" : "off"}"></span>
+      <div class="srv-name">${esc(x.name || "vm-" + x.vmid)}<span class="srv-node">${esc(x.pve_member || ("node " + x.node_id))} · VMID ${x.vmid}</span></div>
+      ${pill(st(x))}
+    </div>
+    <div class="srv-specs">
+      <span title="CPU">🧠 ${x.cores || 0} vCPU</span>
+      <span title="RAM">🧩 ${memGB(x) ? (memGB(x) / 1024).toFixed(1) : "0"} GB</span>
+      <span title="Disk">💾 ${x.disk_gb || 0} GB</span>
+      ${x.ip_address ? `<span title="IP" class="mono">🌐 ${esc(x.ip_address)}</span>` : ""}
+    </div>
+    <div class="p-actions">
+      <button class="mini" data-act="start" title="Start"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 5v14l12-7z"/></svg></button>
+      <button class="mini" data-act="stop" title="Stop"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+      <button class="mini" data-act="reboot" title="Reboot"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 5v6h-6"/></svg></button>
+      <button class="mini warnm" data-act="shutdown" title="Shutdown"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.2 7.2a8 8 0 1 0 11.6 0"/></svg></button>
+    </div>
+  </div>`;
+}).join("") || `<div class="c-empty"><div class="__ico">🖥️</div><b>Nog geen servers</b><p class="hint">Koppel een Proxmox-node en klik op \u201csync nu\u201d.</p></div>`}
+</div>`;
 };
 
 views.nodes = async () => {
@@ -201,7 +242,11 @@ ${newkey}
 views.instellingen = async () => {
   const d = await api("/api/settings").catch((e) => ({ error: e.message }));
   return `
-<div class="pagehead"><div><h1>Instellingen</h1><p class="ph-sub">Bedrijfsprofiel van dit panel</p></div></div>
+<div class="pagehead"><div><h1>Instellingen</h1><p class="ph-sub">Bedrijfsprofiel, licentie en API-toegang</p></div></div>
+<div class="set-hub">
+  <a class="set-tile" href="#/licentie"><span class="set-ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.5l8.5-5 8.5 5"/><path d="M5.5 10.8V17h13v-6.2"/><path d="M9.5 17v-3.6h5V17"/></svg></span><div><b>Licentie</b><p class="hint">Je abonnement beheren</p></div><span class="set-arrow">→</span></a>
+  <a class="set-tile" href="#/apikeys"><span class="set-ico"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="4.2"/><path d="M13.6 13.6l5.4 5.4"/><path d="M17.5 17.5l2-2"/></svg></span><div><b>API-keys</b><p class="hint">Toegang voor externe systemen</p></div><span class="set-arrow">→</span></a>
+</div>
 <div class="card">
   <h2>🏢 Bedrijfsprofiel</h2>
   <form id="f-set">
@@ -318,7 +363,7 @@ ${cards || `<div class="empty">Nog geen servers toegewezen — je hoster koppelt
 
 /* ---------- router ---------- */
 async function render() {
-  const route = (location.hash.replace(/^#\//, "") || "servers").split("?")[0];
+  const route = (location.hash.replace(/^#\//, "") || "dashboard").split("?")[0];
   document.body.classList.toggle("auth", !me || route === "registreer");
   if (!me) {
     if (route === "portal") { $("#view").innerHTML = await views.portal(); bindRoute("portal"); return; }

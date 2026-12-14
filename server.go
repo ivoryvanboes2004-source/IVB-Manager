@@ -70,6 +70,7 @@ func (s *Server) routes() {
 
 	// servers
 	s.mux.HandleFunc("/api/servers", s.handleServers)
+	s.mux.HandleFunc("/api/dashboard", s.handleDashboard)
 	s.mux.HandleFunc("/api/servers/action", s.handleServerAction)
 
 	// license client
@@ -245,6 +246,20 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"tenant_name": t.Name, "tenant_desc": desc, "nodes_in_use": count,
 		"license": map[string]any{"status": t.Status, "nodes_limit": t.NodesLimit, "price_per_node": t.PricePerNode, "currency": t.Currency},
 	})
+}
+
+// ---------- dashboard ----------
+func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	st, err := s.store.DashboardStats(uc.TenantID)
+	if err != nil {
+		jsonErr(w, 500, "db fout")
+		return
+	}
+	jsonOK(w, map[string]any{"stats": st})
 }
 
 // ---------- tenant-instellingen ----------

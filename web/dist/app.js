@@ -426,7 +426,7 @@ async function render() {
   $("#b-out").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); me = null; csrf = ""; location.hash = "#/login"; render(); };
   const v = views[route] || views.servers;
   $("#view").innerHTML = `<div class="card center">Laden…</div>`;
-  try { $("#view").innerHTML = await v(); bindRoute(route); }
+  try { $("#view").innerHTML = await v(); bindRoute(route); window.scrollTo(0, 0); }
   catch (e) { $("#view").innerHTML = `<div class="card"><b class="mut">Fout:</b> ${esc(e.message)}</div>`; }
 }
 
@@ -438,7 +438,7 @@ function bindLogin() {
       const r = await api("/api/auth/login", { method: "POST", body: JSON.stringify({ email: f.get("email"), password: f.get("password") }) });
       me = await api("/api/auth/me").catch(() => null);
       csrf = r.csrf || "";
-      location.hash = "#/servers"; render();
+      location.hash = "#/dashboard"; render();
     } catch (err) { toast(err.message, "bad"); }
   };
 }

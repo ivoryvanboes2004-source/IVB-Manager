@@ -674,7 +674,8 @@ footer.appfoot{color:var(--mut-2);font-size:12px;text-align:center;padding:20px 
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
   html{scroll-behavior:auto}
-}\n
+}
+
 /* ============================================================
    § 100 · SHELL-LAYOUT — icon-sidebar (UI 3.1)
    ============================================================ */
@@ -749,7 +750,9 @@ footer.appfoot{color:var(--mut-2);font-size:12px;text-align:center;padding:20px 
   .c-tenantsub{display:none}
   .c-main{padding:18px 16px 16px}
 }
-@media (prefers-reduced-motion:reduce){.c-shell,.c-sidebar,.c-nav__item,.c-nav__ico,.c-iconbtn{transition:none}}\n\n
+@media (prefers-reduced-motion:reduce){.c-shell,.c-sidebar,.c-nav__item,.c-nav__ico,.c-iconbtn{transition:none}}
+
+
 /* ============================================================
    § 101 · DASHBOARD + SERVER-KAARTEN + INSTELLINGEN-HUB (UI 3.2)
    ============================================================ */
@@ -793,7 +796,9 @@ footer.appfoot{color:var(--mut-2);font-size:12px;text-align:center;padding:20px 
 .set-ico{width:38px;height:38px;flex:0 0 38px;border-radius:11px;display:grid;place-items:center;color:#fff;background:var(--grad-acc);box-shadow:var(--glow-acc),inset 0 1px 0 rgba(255,255,255,.28)}
 .set-tile b{font-size:14px}
 .set-tile .hint{margin:2px 0 0}
-.set-arrow{margin-left:auto;color:var(--mut-2)}\n\n
+.set-arrow{margin-left:auto;color:var(--mut-2)}
+
+
 /* ============================================================
    § 102 · DASHBOARD-COMPACT (geen scroll op 1080p)
    ============================================================ */

@@ -1,14 +1,21 @@
 <!doctype html>
+<!-- IVB Manager -->
 <html lang="nl">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#070b18">
 <title>IVB Manager — Proxmox VPS-panel</title>
 <link rel="stylesheet" href="/app.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<style>
+/* fallback fonts zonder CDN-afhankelijkheid; system-ui is primary */
+</style>
 </head>
 <body>
 <header>
-  <div class="logo">⬢ IVB Manager</div>
+  <div class="logo" id="lg"> </div>
   <nav id="nav">
     <a href="#/servers" class="on">Servers</a>
     <a href="#/nodes">Nodes</a>

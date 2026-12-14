@@ -63,7 +63,7 @@ func main() {
 			return
 		}
 		srv := NewServer(store, *publicHost, *licURL)
-		fmt.Printf("NodeLane license server op %s (v%s)\n", *addr, Version)
+		fmt.Printf("IVB Manager licentieserver op %s (v%s)\n", *addr, Version)
 		log.Fatal(srv.Start(*addr))
 	default: // panel
 		srv := NewServer(store, *publicHost, *licURL)
@@ -80,7 +80,7 @@ func main() {
 				fmt.Println("licentie-activering mislukt (doorstart in grace):", err)
 			}
 		}
-		fmt.Printf("NodeLane panel op %s (v%s)\n", *addr, Version)
+		fmt.Printf("IVB Manager panel op %s (v%s)\n", *addr, Version)
 		log.Fatal(srv.Start(*addr))
 	}
 }

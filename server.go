@@ -109,7 +109,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "same-origin")
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'")
 		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		next.ServeHTTP(w, r)
 	})
@@ -315,7 +315,7 @@ func (s *Server) checkNodeQuota(tenantID int64) error {
 		return fmt.Errorf("licentie onbekend")
 	}
 	if t.Status != "active" && t.NodesLimit == 0 {
-		return fmt.Errorf("geen actieve licentie — activeer eerst een NodeLane-licentie")
+		return fmt.Errorf("geen actieve licentie — activeer eerst een IVB Manager-licentie")
 	}
 	count, err := s.store.NodeCount(tenantID)
 	if err != nil {
@@ -543,10 +543,10 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-const offlineIndexHTML = `<!doctype html><html><head><meta charset="utf-8"><title>NodeLane</title>
+const offlineIndexHTML = `<!doctype html><html><head><meta charset="utf-8"><title>IVB Manager</title>
 <style>body{font-family:system-ui;background:#0b1220;color:#dbe7ff;display:grid;place-items:center;min-height:100vh;margin:0}
 .c{text-align:center;padding:2rem}h1{font-size:2rem;margin:.2em 0}p{color:#8aa3cf}code{background:#16223c;padding:.2em .45em;border-radius:6px}</style></head>
-<body><div class="c"><h1>⚡ NodeLane</h1><p>Dashboard-assets nog niet gebouwd.</p>
+<body><div class="c"><h1>⚡ IVB Manager</h1><p>Dashboard-assets nog niet gebouwd.</p>
 <p>Voer <code>nodelane-web build</code> uit of gebruik <code>/api/health</code> en de REST-API.</p>
 <p><code>curl -H "Authorization: Bearer nlk_…" https://host/api/v1/nodes</code></p></div></body></html>`
 

@@ -38,32 +38,67 @@ async function loadCSRFAndMe() {
 
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pill = (s) => `<span class="pill ${esc(s)}">${esc(s)}</span>`;
+const LOGO = `<svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lg1)"/><path d="M9 16.5 13.5 21 23 11.5" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><defs><linearGradient id="lg1" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#5B8CFF"/><stop offset="1" stop-color="#8A5CFF"/></linearGradient></defs></svg>`;
 
 /* ---------- views ---------- */
 const views = {};
 
 views.login = async () => `
-<div class="card" style="max-width:420px;margin:60px auto">
-  <h1>⬢ IVB Manager</h1>
-  <p class="mut">Inloggen op je panel-installatie.</p>
-  <form id="f-login" class="grid" style="grid-template-columns:1fr">
-    <div><label>E-mail</label><input name="email" type="email" required autofocus></div>
-    <div><label>Wachtwoord</label><input name="password" type="password" required></div>
-    <button>Inloggen</button>
-    <p class="mut" style="margin:4px 0 0">Nog geen account? <a href="#/registreer">Registreer</a></p>
-  </form>
+<div class="auth">
+  <div class="auth-brand">
+    <div class="auth-logo">${LOGO} IVB Manager</div>
+    <h1>Jouw hosting.<br><em>Professioneel geregeld.</em></h1>
+    <p class="sub">Beheer je Proxmox-cluster, provision VPS'en en verkoop hosting — vanaf één strak dashboard.</p>
+    <div class="feats">
+      <div class="feat"><div class="ico">🖥️</div><div><b>Proxmox-integratie</b><p>Realtime sync, power-acties en provisioning per cluster-member.</p></div></div>
+      <div class="feat"><div class="ico">🔐</div><div><b>Solid beveiligd</b><p>PBKDF2-hashing, secrets-sealing en CSRF-bescherming standaard aan.</p></div></div>
+      <div class="feat"><div class="ico">⚡</div><div><b>REST-API</b><p>Koppel je facturatie of automatisering via Bearer-keys.</p></div></div>
+    </div>
+  </div>
+  <div class="auth-form">
+    <div class="auth-card">
+      <h2>Welkom terug</h2>
+      <p class="lead">Log in om je panel te beheren.</p>
+      <form id="f-login">
+        <label class="f-label">E-mailadres</label>
+        <input name="email" type="email" required autofocus placeholder="jij@bedrijf.nl">
+        <label class="f-label">Wachtwoord</label>
+        <input name="password" type="password" required placeholder="••••••••••">
+        <button class="btn-big">Inloggen →</button>
+        <p class="auth-alt">Nog geen account? <a href="#/registreer">Registreer gratis</a></p>
+      </form>
+    </div>
+  </div>
 </div>`;
 
 views.registreer = async () => `
-<div class="card" style="max-width:420px;margin:60px auto">
-  <h1>Account aanmaken</h1>
-  <form id="f-reg" class="grid" style="grid-template-columns:1fr">
-    <div><label>Bedrijfsnaam (tenant)</label><input name="company" required></div>
-    <div><label>E-mail</label><input name="email" type="email" required></div>
-    <div><label>Wachtwoord (min. 10 tekens)</label><input name="password" type="password" minlength="10" required></div>
-    <button>Registreren</button>
-    <p class="mut"><a href="#/login">Terug naar inloggen</a></p>
-  </form>
+<div class="auth">
+  <div class="auth-brand">
+    <div class="auth-logo">${LOGO} IVB Manager</div>
+    <h1>Start in <em>2 minuten.</em></h1>
+    <p class="sub">Maak je account, activeer je licentiesleutel en koppel je eerste Proxmox-node.</p>
+    <div class="feats">
+      <div class="feat"><div class="ico">1️⃣</div><div><b>Account aanmaken</b><p>Gratis, direct toegang tot het volledige panel.</p></div></div>
+      <div class="feat"><div class="ico">2️⃣</div><div><b>Licentie activeren</b><p>€2,50 per node per maand — maandelijks opzegbaar.</p></div></div>
+      <div class="feat"><div class="ico">3️⃣</div><div><b>Node koppelen</b><p>Proxmox-token invullen en je VM's verschijnen vanzelf.</p></div></div>
+    </div>
+  </div>
+  <div class="auth-form">
+    <div class="auth-card">
+      <h2>Account aanmaken</h2>
+      <p class="lead">Direct starten met je eigen hostingbedrijf.</p>
+      <form id="f-reg">
+        <label class="f-label">Bedrijfsnaam</label>
+        <input name="company" required placeholder="Mijn Hosting B.V.">
+        <label class="f-label">E-mailadres</label>
+        <input name="email" type="email" required placeholder="jij@bedrijf.nl">
+        <label class="f-label">Wachtwoord <span style="color:var(--mut2);font-weight:500">(min. 10 tekens)</span></label>
+        <input name="password" type="password" minlength="10" required placeholder="••••••••••••">
+        <button class="btn-big">Account aanmaken →</button>
+        <p class="auth-alt">Al een account? <a href="#/login">Inloggen</a></p>
+      </form>
+    </div>
+  </div>
 </div>`;
 
 views.servers = async () => {
@@ -154,12 +189,13 @@ views.apikeys = async () => {
 /* ---------- router ---------- */
 async function render() {
   const route = (location.hash.replace(/^#\//, "") || "servers").split("?")[0];
+  document.body.classList.toggle("auth", !me || route === "registreer");
   if (!me) {
     if (route === "registreer") { $("#view").innerHTML = await views.registreer(); bindReg(); return; }
     $("#view").innerHTML = await views.login(); bindLogin(); return;
   }
   $$("#nav a").forEach((a) => a.classList.toggle("on", a.getAttribute("href") === "#/" + route));
-  $("#userinfo").innerHTML = `<span class="mut">${esc(me.user && me.user.email || "")}</span> <button class="sec" id="b-out">uitloggen</button>`;
+  $("#userinfo").innerHTML = `<span class="chip"><span class="dot"></span>${esc(me.user && me.user.email || "")}</span> <button class="sec" id="b-out">Uitloggen</button>`;
   $("#b-out").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); me = null; csrf = ""; location.hash = "#/login"; render(); };
   const v = views[route] || views.servers;
   $("#view").innerHTML = `<div class="card center">Laden…</div>`;
@@ -241,8 +277,14 @@ function bindRoute(route) {
 }
 
 /* ---------- boot ---------- */
-window.addEventListener("hashchange", render);
+function paintLogo() {
+  const l = document.getElementById("lg");
+  if (l) l.innerHTML = LOGO_TEXT + " IVB Manager";
+}
+const LOGO_TEXT = `<svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="2" width="28" height="28" rx="8" fill="url(#lg2)"/><path d="M9 16.5 13.5 21 23 11.5" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><defs><linearGradient id="lg2" x1="2" y1="2" x2="30" y2="30"><stop stop-color="#5B8CFF"/><stop offset="1" stop-color="#8A5CFF"/></linearGradient></defs></svg>`;
+window.addEventListener("hashchange", () => { paintLogo(); render(); });
 (async () => {
   await loadCSRFAndMe();
+  paintLogo();
   render();
 })();

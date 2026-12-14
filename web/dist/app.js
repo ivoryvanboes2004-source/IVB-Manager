@@ -326,7 +326,7 @@ async function render() {
     $("#view").innerHTML = await views.login(); bindLogin(); return;
   }
   $$("#nav a").forEach((a) => a.classList.toggle("on", a.getAttribute("href") === "#/" + route));
-  $("#userinfo").innerHTML = `<span class="chip"><span class="dot"></span>${esc(me.user && me.user.email || "")}</span> <button class="sec" id="b-out">Uitloggen</button>`;
+  $("#userinfo").innerHTML = `<span class="chip"><span class="dot"></span>${esc(me.user && me.user.email || "")}</span> <button class="sec" id="b-out">Uitloggen</button>${me.tenant_desc ? `<span class="mut c-tenantsub">${esc(me.tenant_desc)}</span>` : ""}`;
   $("#b-out").onclick = async () => { await api("/api/auth/logout", { method: "POST" }); me = null; csrf = ""; location.hash = "#/login"; render(); };
   const v = views[route] || views.servers;
   $("#view").innerHTML = `<div class="card center">Laden…</div>`;

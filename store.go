@@ -248,6 +248,14 @@ func (s *Store) ServersUpsertFromPVE(tenantID, nodeID int64, vms []VmResource, n
 		if vm.VMID == 0 {
 			continue
 		}
+		// VM's die als cloud-build al in een andere tenant geregistreerd staan overslaan.
+		var foreignCount int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM servers WHERE vmid=$1 AND node_id=$2 AND tenant_id<>$3 AND (cloud_account_id IS NOT NULL OR price_eur>0)`, vm.VMID, nodeID, tenantID).Scan(&foreignCount); err != nil {
+			return inserted, updated, err
+		}
+		if foreignCount > 0 {
+			continue
+		}
 		var id int64
 		err := s.db.QueryRow(`INSERT INTO servers (tenant_id, node_id, vmid, name, status, pve_member, updated_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7)
@@ -691,6 +699,14 @@ func (s *Store) DashboardStats(tenantID int64) (DashStats, error) {
 func (s *Store) ServersUpsertFromPVEMetrics(tenantID, nodeID int64, vms []VmResource, now time.Time) (inserted, updated int, err error) {
 	for _, vm := range vms {
 		if vm.VMID == 0 {
+			continue
+		}
+		// VM's die als cloud-build al in een andere tenant geregistreerd staan overslaan.
+		var foreignCount int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM servers WHERE vmid=$1 AND node_id=$2 AND tenant_id<>$3 AND (cloud_account_id IS NOT NULL OR price_eur>0)`, vm.VMID, nodeID, tenantID).Scan(&foreignCount); err != nil {
+			return inserted, updated, err
+		}
+		if foreignCount > 0 {
 			continue
 		}
 		memMB := vm.MaxMem / (1024 * 1024)

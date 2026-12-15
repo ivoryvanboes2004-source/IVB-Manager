@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 )
@@ -38,6 +39,77 @@ type CloudAcc struct {
 
 // eurNumeric: bedrag als float met 2 decimalen voor JSON.
 type eurNumeric = float64
+
+// CloudPricing: eenheidsprijzen per tenant (betalen naar rato).
+type CloudPricing struct {
+	PerCoreEUR   eurNumeric `json:"per_core"`
+	PerGBRAMEUR  eurNumeric `json:"per_gb_ram"`
+	PerGBDiskEUR eurNumeric `json:"per_gb_disk"`
+	PerIPEUR     eurNumeric `json:"per_ip"`
+	UpdatedAt    string     `json:"updated_at"`
+}
+
+// CloudPricingGet: prijzen van tenant (defaults als er geen rij is).
+func (s *Store) CloudPricingGet(tenantID int64) CloudPricing {
+	var p CloudPricing
+	err := s.db.QueryRow(`SELECT price_per_core_eur, price_per_gb_ram_eur, price_per_gb_disk_eur, price_per_ip_eur,
+		to_char(updated_at,'DD-MM HH24:MI') FROM cloud_pricing WHERE tenant_id=$1`, tenantID).
+		Scan(&p.PerCoreEUR, &p.PerGBRAMEUR, &p.PerGBDiskEUR, &p.PerIPEUR, &p.UpdatedAt)
+	if err != nil {
+		// geen rij: defaults
+		p = CloudPricing{PerCoreEUR: 1.5, PerGBRAMEUR: 1.0, PerGBDiskEUR: 0.15, PerIPEUR: 1.5, UpdatedAt: ""}
+	}
+	return p
+}
+
+// CloudPricingSet: eenheidsprijzen bijwerken (admin).
+func (s *Store) CloudPricingSet(tenantID int64, core, ram, disk, ip float64) error {
+	if core < 0 || ram < 0 || disk < 0 || ip < 0 {
+		return errors.New("prijzen kunnen niet negatief zijn")
+	}
+	_, err := s.dbExec(`INSERT INTO cloud_pricing (tenant_id, price_per_core_eur, price_per_gb_ram_eur, price_per_gb_disk_eur, price_per_ip_eur)
+		VALUES ($1,$2,$3,$4,$5)
+		ON CONFLICT (tenant_id) DO UPDATE SET price_per_core_eur=$2, price_per_gb_ram_eur=$3, price_per_gb_disk_eur=$4, price_per_ip_eur=$5, updated_at=now()`,
+		tenantID, core, ram, disk, ip)
+	return err
+}
+
+// CloudVMPrice: maandprijs voor een VM-spec naar rato.
+func cloudVMPrice(p CloudPricing, cores, memMB, diskGB int, withIP bool) eurNumeric {
+	price := float64(cores)*p.PerCoreEUR + (float64(memMB)/1024)*p.PerGBRAMEUR + float64(diskGB)*p.PerGBDiskEUR
+	if withIP {
+		price += p.PerIPEUR
+	}
+	return eurNumeric(math.Round(price*100) / 100)
+}
+
+// serversPriceSync: herberekent price_eur voor alle cloud-VM's van een tenant
+// (na prijswijziging; met_ip afgeleid van ip_address; only rows met cloud_account_id).
+func (s *Store) serversPriceSync(tenantID int64) {
+	p := s.CloudPricingGet(tenantID)
+	rows, err := s.db.Query(`SELECT id, cores, memory_mb, disk_gb, (ip_address IS NOT NULL AND ip_address<>'') FROM servers WHERE tenant_id=$1 AND cloud_account_id IS NOT NULL AND status<>'deleted'`, tenantID)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	type row struct {
+		id           int64
+		cores, memMB int
+		diskGB       int64
+		withIP       bool
+	}
+	var upd []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.cores, &r.memMB, &r.diskGB, &r.withIP); err != nil {
+			return
+		}
+		upd = append(upd, r)
+	}
+	for _, r := range upd {
+		_, _ = s.dbExec(`UPDATE servers SET price_eur=$2 WHERE id=$1`, r.id, cloudVMPrice(p, r.cores, r.memMB, int(r.diskGB), r.withIP))
+	}
+}
 
 // CloudAccAdd: maak cloud-account voor een klant (admin-actie).
 func (s *Store) CloudAccAdd(tenantID, customerID int64, maxCores, maxMemMB, maxDiskGB, maxIPs int, note string) (int64, error) {
@@ -91,6 +163,20 @@ func (s *Store) cloudUsage(accID int64) cloudUsage {
 	return u
 }
 
+// CloudAccOf: één account (tenant-scope).
+func (s *Store) CloudAccOf(tenantID, accID int64) (CloudAcc, error) {
+	accs, err := s.CloudAccsList(tenantID)
+	if err != nil {
+		return CloudAcc{}, err
+	}
+	for _, a := range accs {
+		if a.ID == accID {
+			return a, nil
+		}
+	}
+	return CloudAcc{}, errors.New("cloud-account niet gevonden")
+}
+
 // CloudAccsList: accounts + verbruik.
 func (s *Store) CloudAccsList(tenantID int64) ([]CloudAcc, error) {
 	rows, err := s.db.Query(`SELECT a.id, a.customer_id, COALESCE(c.name,'?'), a.max_cores, a.max_mem_mb, a.max_disk_gb, a.max_ips, a.active, COALESCE(a.note,''),
@@ -114,10 +200,15 @@ func (s *Store) CloudAccsList(tenantID int64) ([]CloudAcc, error) {
 	return out, rows.Err()
 }
 
+// cloudVMPriceFor: store-wrapper voor prijsberekening bij build-registratie.
+func (s *Store) cloudVMPriceFor(tenantID int64, cores, memMB, diskGB int, withIP bool) eurNumeric {
+	return cloudVMPrice(s.CloudPricingGet(tenantID), cores, memMB, diskGB, withIP)
+}
+
 // CloudVMCreate: klant maakt zelf een VPS binnen zijn limieten.
 // spec: {"name","cores","memory_mb","disk_gb","bridge","os","with_ip":bool}
 // Valideert limieten, claimt een IP uit IPAM (optioneel), queue'd de build-job.
-func (s *Server) CloudVMCreate(tenantID, accID, userID int64, spec map[string]any) (int64, error) {
+func (s *Server) CloudVMCreate(tenantID, accID, userID int64, spec map[string]any) (int64, eurNumeric, error) {
 	var (
 		custID     int64
 		maxC, maxM int
@@ -128,10 +219,10 @@ func (s *Server) CloudVMCreate(tenantID, accID, userID int64, spec map[string]an
 	err := s.store.db.QueryRow(`SELECT customer_id, max_cores, max_mem_mb, max_disk_gb, max_ips, active FROM cloud_accounts WHERE id=$1 AND tenant_id=$2`,
 		accID, tenantID).Scan(&custID, &maxC, &maxM, &maxD, &maxI, &active)
 	if err != nil {
-		return 0, errors.New("cloud-account niet gevonden")
+		return 0, 0, errors.New("cloud-account niet gevonden")
 	}
 	if !active {
-		return 0, errors.New("cloud-account is gepauzeerd")
+		return 0, 0, errors.New("cloud-account is gepauzeerd")
 	}
 	get := func(k string) float64 {
 		if v, ok := spec[k].(float64); ok {
@@ -149,32 +240,33 @@ func (s *Server) CloudVMCreate(tenantID, accID, userID int64, spec map[string]an
 	memMB := int(get("memory_mb"))
 	diskGB := int(get("disk_gb"))
 	if cores <= 0 || memMB <= 0 || diskGB <= 0 {
-		return 0, errors.New("cores, memory_mb en disk_gb zijn vereist")
+		return 0, 0, errors.New("cores, memory_mb en disk_gb zijn vereist")
 	}
 	if !regexpNameOK(name) {
-		return 0, errors.New("ongeldige naam")
+		return 0, 0, errors.New("ongeldige naam")
 	}
 	u := s.store.cloudUsage(accID)
 	if u.cores+cores > maxC {
-		return 0, fmt.Errorf("limiet CPU: %d van %d vCPU in gebruik, %d gevraagd", u.cores, maxC, cores)
+		return 0, 0, fmt.Errorf("limiet CPU: %d van %d vCPU in gebruik, %d gevraagd", u.cores, maxC, cores)
 	}
 	if u.memMB+memMB > maxM {
-		return 0, fmt.Errorf("limiet RAM: %d van %d MB in gebruik, %d gevraagd", u.memMB, maxM, memMB)
+		return 0, 0, fmt.Errorf("limiet RAM: %d van %d MB in gebruik, %d gevraagd", u.memMB, maxM, memMB)
 	}
 	if u.diskGB+int64(diskGB) > int64(maxD) {
-		return 0, fmt.Errorf("limiet storage: %d van %d GB in gebruik, %d gevraagd", u.diskGB, maxD, diskGB)
+		return 0, 0, fmt.Errorf("limiet storage: %d van %d GB in gebruik, %d gevraagd", u.diskGB, maxD, diskGB)
 	}
 	if withIP && u.ips+1 > maxI {
-		return 0, fmt.Errorf("limiet IP's: %d van %d in gebruik", u.ips, maxI)
+		return 0, 0, fmt.Errorf("limiet IP's: %d van %d in gebruik", u.ips, maxI)
 	}
+	price := cloudVMPrice(s.store.CloudPricingGet(tenantID), cores, memMB, diskGB, withIP)
 	jobID, err := s.store.VpsJobAdd(tenantID, 0, 0, 0, "build", cloudSpecJSON(name, cores, memMB, diskGB, os), userID)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	// koppel klant + cloud-account later aan de servers-rij via job-result; bewaar intent in job-spec
 	_, _ = s.store.dbExec(`UPDATE vps_jobs SET os=$2 WHERE id=$1`,
 		jobID, cloudSpecWithAcc(name, cores, memMB, diskGB, os, accID, custID, withIP))
-	return jobID, nil
+	return jobID, price, nil
 }
 
 // cloudSpecJSON: build-spec string.
@@ -230,6 +322,40 @@ func (s *Store) IPAMClaimFree(tenantID int64, hostname string, serverID int64) s
 }
 
 // ---------- HTTP-handlers ----------
+
+// handleCloudPricing: GET prijzen; POST {per_core, per_gb_ram, per_gb_disk, per_ip} (admin).
+func (s *Server) handleCloudPricing(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	if r.Method == http.MethodGet {
+		jsonOK(w, s.store.CloudPricingGet(uc.TenantID))
+		return
+	}
+	if r.Method != http.MethodPost || !s.csrfCheck(r) {
+		jsonErr(w, http.StatusBadRequest, "POST + CSRF vereist")
+		return
+	}
+	var in struct {
+		PerCore   float64 `json:"per_core"`
+		PerGBRAM  float64 `json:"per_gb_ram"`
+		PerGBDisk float64 `json:"per_gb_disk"`
+		PerIP     float64 `json:"per_ip"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	if err := s.store.CloudPricingSet(uc.TenantID, in.PerCore, in.PerGBRAM, in.PerGBDisk, in.PerIP); err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.store.serversPriceSync(uc.TenantID)
+	_, _ = s.store.dbExec(`INSERT INTO portal_auditlog (tenant_id, actor, action, detail) VALUES ($1,$2,'cloud_pricing_update',$3)`,
+		uc.TenantID, uc.Email, fmt.Sprintf("eenheidsprijzen: %.2f/vCPU, %.2f/GB RAM, %.2f/GB disk, %.2f/IP", in.PerCore, in.PerGBRAM, in.PerGBDisk, in.PerIP))
+	jsonOK(w, map[string]any{"ok": true, "pricing": s.store.CloudPricingGet(uc.TenantID)})
+}
 
 // handleCloudAccounts: GET lijst; POST {action: add|update|delete, ...}.
 func (s *Server) handleCloudAccounts(w http.ResponseWriter, r *http.Request) {
@@ -336,14 +462,14 @@ func (s *Server) handleCloudVM(w http.ResponseWriter, r *http.Request) {
 		"name": in.Name, "cores": float64(in.Cores), "memory_mb": float64(in.MemoryMB),
 		"disk_gb": float64(in.DiskGB), "os": in.OS, "with_ip": in.WithIP,
 	}
-	jobID, err := s.CloudVMCreate(uc.TenantID, in.AccountID, uc.UserID, spec)
+	jobID, price, err := s.CloudVMCreate(uc.TenantID, in.AccountID, uc.UserID, spec)
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	_, _ = s.store.dbExec(`INSERT INTO portal_auditlog (tenant_id, actor, action, detail) VALUES ($1,$2,'cloud_vm_create',$3)`,
-		uc.TenantID, uc.Email, fmt.Sprintf("cloud-VPS %q aangevraagd (account %d): %d vCPU/%d MB/%d GB", in.Name, in.AccountID, in.Cores, in.MemoryMB, in.DiskGB))
-	jsonOK(w, map[string]any{"ok": true, "job_id": jobID, "status": "queued"})
+		uc.TenantID, uc.Email, fmt.Sprintf("cloud-VPS %q aangevraagd (account %d): %d vCPU/%d MB/%d GB, €%.2f/mnd", in.Name, in.AccountID, in.Cores, in.MemoryMB, in.DiskGB, price))
+	jsonOK(w, map[string]any{"ok": true, "job_id": jobID, "price_eur": price, "status": "queued"})
 }
 
 var (

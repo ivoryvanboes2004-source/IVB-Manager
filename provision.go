@@ -339,10 +339,16 @@ func (s *Server) CloudVpsCreate(tenantID int64, specJSON string) (map[string]any
 
 	// servers-rij registreren (met cloud-account/klant-koppeling)
 	var svID int64
-	if err := s.store.db.QueryRow(`INSERT INTO servers (tenant_id, node_id, vmid, name, status, cores, memory_mb, disk_gb, pve_member, tags, cloud_account_id, assigned_to)
-		VALUES ($1,$2,$3,$4,'queued',$5,$6,$7,$8,'cloudvps',$9,$10) RETURNING id`,
-		tenantID, node.ID, vmid, name, cores, memMB, diskGB, nodeName, nullInt64(cloudAccID), nullInt64(custID)).Scan(&svID); err != nil {
+	if err := s.store.db.QueryRow(`INSERT INTO servers (tenant_id, node_id, vmid, name, status, cores, memory_mb, disk_gb, pve_member, tags, cloud_account_id, assigned_to, price_eur)
+		VALUES ($1,$2,$3,$4,'queued',$5,$6,$7,$8,'cloudvps',$9,$10,$11) RETURNING id`,
+		tenantID, node.ID, vmid, name, cores, memMB, diskGB, nodeName, nullInt64(cloudAccID), nullInt64(custID), s.store.cloudVMPriceFor(tenantID, cores, memMB, diskGB, withIP)).Scan(&svID); err != nil {
 		return nil, fmt.Errorf("servers-registratie: %w", err)
+	}
+	// klantportaal: vps-regel + klantkoppeling (zodat de klant hem meteen ziet)
+	if custID > 0 {
+		if vpsID, err := s.store.VpsCreate(tenantID, svID, node.ID, vmid); err == nil {
+			_, _ = s.store.VpsSetCustomer(tenantID, vpsID, custID)
+		}
 	}
 	// IP claimen uit IPAM-pool indien gewenst (within limiet gecontroleerd door CloudVMCreate)
 	if withIP {

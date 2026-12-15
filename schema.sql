@@ -314,6 +314,20 @@ CREATE TABLE IF NOT EXISTS vps_plans (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (tenant_id, name)
 );
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS parent_id BIGINT REFERENCES customers(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_customers_parent ON customers(parent_id);
+
+-- per-tenant eenheidsprijzen voor cloud-VPS'en (betalen naar rato)
+CREATE TABLE IF NOT EXISTS cloud_pricing (
+  tenant_id             BIGINT PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+  price_per_core_eur    NUMERIC(10,2) NOT NULL DEFAULT 1.50,
+  price_per_gb_ram_eur  NUMERIC(10,2) NOT NULL DEFAULT 1.00,
+  price_per_gb_disk_eur NUMERIC(10,2) NOT NULL DEFAULT 0.15,
+  price_per_ip_eur      NUMERIC(10,2) NOT NULL DEFAULT 1.50,
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS price_eur NUMERIC(10,2) NOT NULL DEFAULT 0;
+
 CREATE TABLE IF NOT EXISTS cloud_accounts (
   id          BIGSERIAL PRIMARY KEY,
   tenant_id   BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,

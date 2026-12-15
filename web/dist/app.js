@@ -181,7 +181,10 @@ views.servers = async () => {
   try { jobs = (await api("/api/vps/jobs")).jobs || []; } catch {}
   try { plans = (await api("/api/vps/plans")).plans || []; } catch {}
   let accs = [];
+  let pricing = { per_core: 1.5, per_gb_ram: 1, per_gb_disk: 0.15, per_ip: 1.5 };
   try { accs = (await api("/api/cloud/accounts")).accounts || []; } catch {}
+  try { pricing = await api("/api/cloud/pricing"); } catch {}
+  window.__pricing = pricing;
   window.__cloudaccs = accs;
   const jpill = (st) => `<span class="pill ${st === "done" ? "running" : st === "failed" ? "stopped" : "installing"}">${esc(st)}</span>`;
   const jobsHtml = jobs.length ? `
@@ -221,6 +224,19 @@ views.servers = async () => {
 </div>`;
 
   const plansHtml = `
+<div class="card" style="margin-top:16px">
+  <h2>💶 Eénheidsprijzen cloud (betalen naar rato)</h2>
+  <p class="hint">Klanten betalen per VPS: prijs = vCPU × tarief + GB RAM × tarief + GB disk × tarief + (IP × tarief). Wordt automatisch per VPS berekend en op de server vastgelegd.</p>
+  <div style="display:grid;grid-template-columns:repeat(5,1fr) auto;gap:6px;align-items:center">
+    <div><label class="mut2" style="font-size:11px">€ / vCPU</label><input id="cp-core" class="inp" type="number" step="0.01" min="0" value="${pricing.per_core}"></div>
+    <div><label class="mut2" style="font-size:11px">€ / GB RAM</label><input id="cp-ram" class="inp" type="number" step="0.01" min="0" value="${pricing.per_gb_ram}"></div>
+    <div><label class="mut2" style="font-size:11px">€ / GB disk</label><input id="cp-disk" class="inp" type="number" step="0.01" min="0" value="${pricing.per_gb_disk}"></div>
+    <div><label class="mut2" style="font-size:11px">€ / IP</label><input id="cp-ip" class="inp" type="number" step="0.01" min="0" value="${pricing.per_ip}"></div>
+    <div style="align-self:end"><button class="c-btn sec" id="cp-save">Opslaan</button></div>
+    <div class="mut2" style="font-size:11px">bestaande cloud-VM's worden opnieuw berekend</div>
+  </div>
+  <div id="cp-preview" class="hint" style="margin-top:6px">Voorbeeld: 2 vCPU · 4 GB RAM · 40 GB · 1 IP = <b>€${(2*pricing.per_core + (4096/1024)*pricing.per_gb_ram + 40*pricing.per_gb_disk + pricing.per_ip).toFixed(2).replace(".", ",")}/mnd</b></div>
+</div>
 <div class="card" style="margin-top:16px">
   <h2>VPS-pakketten</h2>
   ${plans.length ? plans.map((pl) => `<div class="kv-row"><span>${esc(pl.name)} <span class="mut2" style="font-size:12px">(${pl.cores} vCPU · ${pl.memory_mb} MB · ${pl.disk_gb} GB · €${Number(pl.price_eur).toFixed(2)}/mnd)</span></span><button class="mini warnm" data-plandel="${pl.id}" title="Verwijderen">✕</button></div>`).join("") : `<p class="hint">Nog geen pakketten.</p>`}
@@ -269,7 +285,8 @@ views.servers = async () => {
       <option value="rocky-9">Rocky 9</option>
     </select>
     <label class="mut2" style="font-size:12px">Bridge</label>
-    <input id="bv-bridge" class="inp" value="vmbr0" style="width:100%;margin-bottom:12px">
+    <input id="bv-bridge" class="inp" value="vmbr0" style="width:100%;margin-bottom:8px">
+    <div id="bv-price" class="hint" style="margin-bottom:12px">Prijs: <b id="bv-price-v">—</b>/mnd <span class="mut2">(naar éénheidsprijzen)</span></div>
     <div style="display:flex;gap:10px">
       <button class="c-btn sec" id="bv-go">Bouw &amp; start</button>
       <button class="c-btn sec" id="bv-cancel">Annuleer</button>
@@ -821,7 +838,16 @@ views.portal = async () => {
   const d = await api("/api/portal/overview").catch((e) => ({ error: e.message }));
   if (d.error) return `<div class="card"><b class="mut">Fout:</b> ${esc(d.error)}</div>`;
   let tickets = [];
+  let cloud = { accounts: [], pricing: null };
+  let subs = [];
   try { tickets = (await api("/api/portal/tickets")).tickets || []; } catch {}
+  try { cloud = await api("/api/portal/cloud/accounts"); } catch {}
+  try { subs = (await api("/api/portal/subcustomers")).sub_customers || []; } catch {}
+  const P = cloud.pricing || { per_core: 1.5, per_gb_ram: 1, per_gb_disk: 0.15, per_ip: 1.5 };
+  window.__pricing = P;
+  const eur = (x) => "€" + Number(x).toFixed(2).replace(".", ",");
+  window.__eur = eur;
+  const vmPrice = (v) => P ? (v.cores * P.per_core + ((v.memory_mb || 0) / 1024) * P.per_gb_ram + (v.disk_gb || 0) * P.per_gb_disk + (v.ipv4 ? P.per_ip : 0)) : 0;
   const tpill = (st) => `<span class="pill ${st === "closed" ? "stopped" : st === "answered" ? "running" : "installing"}">${esc(st)}</span>`;
   const ticketsHtml = `
 <div class="card" style="margin-top:16px">
@@ -850,7 +876,7 @@ views.portal = async () => {
       <div class="statrow" style="margin-top:12px">
         <div class="glass-stat"><div class="gs-lab">CPU</div><div class="gs-num">${v.cores || 1}<span class="mut" style="font-size:14px"> cores</span></div></div>
         <div class="glass-stat"><div class="gs-lab">RAM</div><div class="gs-num">${v.memory_gb || v.memory_mb || "—"}<span class="mut" style="font-size:14px">${v.memory_gb ? " GB" : " MB"}</span></div></div>
-        <div class="glass-stat"><div class="gs-lab">Schijf</div><div class="gs-num">${v.disk_gb || "—"}<span class="mut" style="font-size:14px"> GB</span></div></div>
+        <div class="glass-stat"><div class="gs-lab">Prijs/mand</div><div class="gs-num" style="font-size:20px;color:var(--acc)">${eur(vmPrice(v))}</div></div>
       </div>
       <p class="hint">🌍 ${esc(v.ipv4 || "geen IPv4 toegewezen")}</p>
       <div style="display:flex;gap:10px;flex-wrap:wrap" class="p-actions">
@@ -860,10 +886,58 @@ views.portal = async () => {
         <button class="sec warnm" data-act="reinstall">💾 Herinstallatie aanvragen</button>
       </div>
     </div>`).join("");
+  const fmtQuota = (a) => `<span class="mut2" style="font-size:12px">${a.used_cores}/${a.max_cores} vCPU · ${Math.round(a.used_mem_mb/1024)}/${Math.round(a.max_mem_mb/1024)} GB RAM · ${a.used_disk_gb}/${a.max_disk_gb} GB disk · ${a.used_ips}/${a.max_ips} IP's</span>`;
+  const accOpts = (cloud.accounts || []).map((a) => {
+    const vCPUfree = Math.max(0, a.max_cores - a.used_cores), memFree = Math.max(0, a.max_mem_mb - a.used_mem_mb), diskFree = Math.max(0, a.max_disk_gb - a.used_disk_gb), ipFree = Math.max(0, a.max_ips - a.used_ips);
+    return `<option value="${a.id}" data-cores="${vCPUfree}" data-mem="${memFree}" data-disk="${diskFree}" data-ip="${ipFree}">${esc(a.customer_name || "account " + a.id)} — vrij: ${vCPUfree} vCPU · ${Math.round(memFree/1024)} GB · ${diskFree} GB · ${ipFree} IP's</option>`;
+  }).join("");
+  const cloudsHtml = (cloud.accounts || []).length ? `
+<div class="card" style="margin-top:16px">
+  <h2>🌧️ cloud Mijn cloud-resources</h2>
+  ${(cloud.accounts || []).map((a) => `<div class="kv-row"><span><b>Cloud-account</b> ${fmtQuota(a)}</span>${a.active ? `<span class="pill running">actief</span>` : `<span class="pill stopped">gepauzeerd</span>`}</div>`).join("")}
+  <details style="margin-top:10px">
+    <summary style="cursor:pointer;font-weight:600">➕ Nieuwe VPS bouwen (binnen je limiet)</summary>
+    <div id="pv-build" style="margin-top:10px">
+      <label class="mut2" style="font-size:12px">Cloud-account</label>
+      <select id="pv-acc" class="inp" style="width:100%;margin-bottom:8px">${accOpts}</select>
+      <label class="mut2" style="font-size:12px">Naam (hostname)</label>
+      <input id="pv-name" class="inp" placeholder="mijn-server01" style="width:100%;margin-bottom:8px">
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px">
+        <div><label class="mut2" style="font-size:12px">vCPU</label><input id="pv-cores" type="number" min="1" max="32" value="1" class="inp" style="width:100%"></div>
+        <div><label class="mut2" style="font-size:12px">RAM (MB)</label><input id="pv-mem" type="number" min="512" step="512" value="1024" class="inp" style="width:100%"></div>
+        <div><label class="mut2" style="font-size:12px">Disk (GB)</label><input id="pv-disk" type="number" min="5" value="20" class="inp" style="width:100%"></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">
+        <label class="mut2" style="font-size:12px">OS</label>
+        <select id="pv-os" class="inp" style="width:auto"><option value="debian-12">Debian 12</option><option value="ubuntu-24.04">Ubuntu 24.04</option><option value="alpine-3.21">Alpine 3.21</option><option value="rocky-9">Rocky 9</option></select>
+        <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="pv-ip" checked> IPv4-adres (+${eur(P.per_ip)}/mnd)</label>
+      </div>
+      <div class="hint" style="margin-bottom:8px">Maandprijs: <b id="pv-price" style="color:var(--acc)">—</b> <span class="mut2">(${eur(P.per_core)}/vCPU · ${eur(P.per_gb_ram)}/GB RAM · ${eur(P.per_gb_disk)}/GB disk)</span></div>
+      <button class="c-btn" id="pv-go">Bouw mijn VPS →</button>
+    </div>
+  </details>
+</div>` : "";
+  const subsHtml = `
+<div class="card" style="margin-top:16px">
+  <h2>👥 Mijn klanten (sub-accounts)</h2>
+  <p class="hint">Sub-klanten kunnen inloggen (${subs.length ? "hun servers zijn van jou maar met hun eigen account zichtbaar" : "nog geen sub-klanten"}). Jouw cloud-limieten gelden voor iedereen samen.</p>
+  ${subs.map((c) => `<div class="kv-row" data-pcid="${c.id}"><span><b>${esc(c.name || c.email)}</b> <span class="mut2" style="font-size:12px">${esc(c.email)}</span></span><span style="display:flex;gap:6px"><button class="mini" data-psubpw="${c.id}">🔑 wachtwoord</button><button class="mini warnm" data-psubdel="${c.id}">✕</button></span></div>`).join("")}
+  <div style="display:grid;grid-template-columns:1.3fr 1fr auto;gap:6px;margin-top:10px">
+    <input id="sc-email" class="inp" type="email" placeholder="e-mail sub-klant">
+    <input id="sc-name" class="inp" placeholder="naam (optioneel)">
+    <button class="c-btn sec" id="sc-add" style="display:grid;place-items:center">+ Sub-klant</button>
+  </div>
+  <div style="display:grid;grid-template-columns:1.3fr 1fr auto;gap:6px;margin-top:6px">
+    <input id="sc-pw" class="inp" type="password" placeholder="wachtwoord (min. 8 tekens)">
+    <span></span><span></span>
+  </div>
+</div>`;
   return `
 <div class="pagehead"><div><h1>Mijn servers</h1><p class="ph-sub">Welkom ${esc((sess.customer && sess.customer.email) || sess.email || "")}</p></div>
 <button class="sec" id="b-pout">Uitloggen</button></div>
-${cards || `<div class="empty">Nog geen servers toegewezen — je hoster koppelt ze voor je.</div>`}
+${cards || `<div class="empty">Nog geen servers — bouw zelf je eerste VPS hieronder, of je hoster koppelt ze voor je.</div>`}
+${cloudsHtml}
+${subsHtml}
 ${ticketsHtml}`;
 };
 
@@ -940,7 +1014,18 @@ function bindServers() {
         $("#bv-mem").value = o.dataset.mem;
         $("#bv-disk").value = o.dataset.disk;
       }
+      bvPrice();
     };
+    const bvPrice = () => {
+      const el = $("#bv-price-v");
+      if (!el || !window.__pricing) return;
+      const p = window.__pricing;
+      const price = Number($("#bv-cores").value || 0) * p.per_core + (Number($("#bv-mem").value || 0) / 1024) * p.per_gb_ram + Number($("#bv-disk").value || 0) * p.per_gb_disk + p.per_ip;
+      el.textContent = "€" + price.toFixed(2).replace(".", ",");
+    };
+    ["#bv-cores", "#bv-mem", "#bv-disk"].forEach((sel) => { const e = $(sel); if (e) e.oninput = bvPrice; });
+    window.__bvPrice = bvPrice;
+    setTimeout(bvPrice, 60);
     $("#bv-cancel").onclick = () => { bm.style.display = "none"; };
     $("#pl-add").onclick = async () => {
       try {
@@ -972,6 +1057,15 @@ function bindServers() {
         }
         bm.style.display = "none";
         render();
+      } catch (e) { toast(e.message, "bad"); }
+    };
+    const cpSave = $("#cp-save");
+    if (cpSave) cpSave.onclick = async () => {
+      try {
+        const r = await api("/api/cloud/pricing", { method: "POST", body: JSON.stringify({ per_core: Number($("#cp-core").value || 0), per_gb_ram: Number($("#cp-ram").value || 0), per_gb_disk: Number($("#cp-disk").value || 0), per_ip: Number($("#cp-ip").value || 0) }) });
+        toast("Eénheidsprijzen opgeslagen — VM-prijzen herberekend", "ok");
+        const pv = $("#cp-preview");
+        if (pv && r.pricing) pv.innerHTML = `Voorbeeld: 2 vCPU · 4 GB RAM · 40 GB · 1 IP = <b>€${(2*r.pricing.per_core + 4*r.pricing.per_gb_ram + 40*r.pricing.per_gb_disk + r.pricing.per_ip).toFixed(2).replace(".", ",")}/mnd</b>`;
       } catch (e) { toast(e.message, "bad"); }
     };
     $("#ca-add").onclick = async () => {
@@ -1180,6 +1274,48 @@ function bindRoute(route) {
     };
     const po = $("#b-pout");
     if (po) po.onclick = async () => { try { await api("/api/portal/logout", { method: "POST" }); } catch (e) {} render(); };
+    // ----- cloud: eigen VPS bouwen -----
+    const eurB = window.__eur || ((x) => "€" + Number(x).toFixed(2).replace(".", ","));
+    const pvPrice = () => {
+      const el = $("#pv-price");
+      if (!el) return;
+      const PP = window.__pricing || { per_core: 1.5, per_gb_ram: 1, per_gb_disk: 0.15, per_ip: 1.5 };
+      const cores = Number($("#pv-cores").value || 0), mem = Number($("#pv-mem").value || 0), disk = Number($("#pv-disk").value || 0), ip = $("#pv-ip") && $("#pv-ip").checked;
+      const price = cores * PP.per_core + (mem / 1024) * PP.per_gb_ram + disk * PP.per_gb_disk + (ip ? PP.per_ip : 0);
+      el.textContent = eurB(price);
+    };
+    ["#pv-cores", "#pv-mem", "#pv-disk", "#pv-ip"].forEach((sel) => { const e = $(sel); if (e) { e.oninput = pvPrice; e.onchange = pvPrice; } });
+    const pvGo = $("#pv-go");
+    if (pvGo) pvGo.onclick = async () => {
+      const nm = $("#pv-name").value.trim();
+      if (!nm) { toast("Naam vereist", "bad"); return; }
+      try {
+        const r = await api("/api/portal/cloud/vm", { method: "POST", body: JSON.stringify({ account_id: Number($("#pv-acc").value || 0), name: nm, cores: Number($("#pv-cores").value || 0), memory_mb: Number($("#pv-mem").value || 0), disk_gb: Number($("#pv-disk").value || 0), os: $("#pv-os").value, with_ip: $("#pv-ip").checked }) });
+        toast(`VPS wordt gebouwd — ${eurB(r.price_eur)}/mnd. Je ziet hem zodra hij online is.`, "ok");
+        render();
+      } catch (err) { toast(err.message, "bad"); }
+    };
+    pvPrice();
+    // ----- sub-klanten -----
+    const scAdd = $("#sc-add");
+    if (scAdd) scAdd.onclick = async () => {
+      try {
+        await api("/api/portal/subcustomers", { method: "POST", body: JSON.stringify({ action: "add", email: $("#sc-email").value.trim(), name: $("#sc-name").value.trim(), password: $("#sc-pw").value }) });
+        toast("Sub-klant aangemaakt — kan nu inloggen", "ok");
+        render();
+      } catch (err) { toast(err.message, "bad"); }
+    };
+    $$("#view [data-psubdel]").forEach((b) => b.onclick = async () => {
+      if (!confirm("Sub-klant verwijderen? Zijn servers blijven bestaan.")) return;
+      try { await api("/api/portal/subcustomers", { method: "POST", body: JSON.stringify({ action: "delete", id: Number(b.dataset.psubdel) }) }); toast("Sub-klant verwijderd", "ok"); render(); }
+      catch (err) { toast(err.message, "bad"); }
+    });
+    $$("#view [data-psubpw]").forEach((b) => b.onclick = async () => {
+      const pw = prompt("Nieuw wachtwoord (min. 8 tekens):");
+      if (!pw || pw.length < 8) { if (pw !== null) toast("min. 8 tekens", "bad"); return; }
+      try { await api("/api/portal/subcustomers", { method: "POST", body: JSON.stringify({ action: "set_password", id: Number(b.dataset.psubpw), password: pw }) }); toast("Wachtwoord gezet", "ok"); }
+      catch (err) { toast(err.message, "bad"); }
+    });
     const ptn = $("#pt-new");
     if (ptn) ptn.onclick = async () => {
       try {

@@ -171,6 +171,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/portal/power", s.handlePortalPower)
 	s.mux.HandleFunc("/api/portal/reinstall", s.handlePortalReinstall)
 	s.mux.HandleFunc("/api/portal/traffic", s.handlePortalTraffic)
+	s.mux.HandleFunc("/api/portal/cloud/accounts", s.handlePortalCloudAccounts)
+	s.mux.HandleFunc("/api/portal/cloud/vm", s.handlePortalCloudVM)
+	s.mux.HandleFunc("/api/portal/cloud/quote", s.handlePortalCloudQuote)
+	s.mux.HandleFunc("/api/portal/subcustomers", s.handlePortalSubCustomers)
+	s.mux.HandleFunc("/api/cloud/pricing", s.handleCloudPricing)
 	s.mux.HandleFunc("/api/portal/servers/", s.handlePortalServerGet)
 
 	// portal-admin (klantenbeheer, vps-toewijzing, audit)

@@ -5,6 +5,7 @@ package main
 // POST-routes met CSRF; password_hash/secrets met JSON:"-" altijd verborgen.
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -161,7 +162,12 @@ func (s *Server) handlePortalOverview(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusUnauthorized, "uitgelogd")
 		return
 	}
-	vps, err := s.store.VpsListForCustomer(tenantID, customerID)
+	ids, ferr := s.store.CustomerFamilyIDs(tenantID, customerID)
+	if ferr != nil {
+		jsonErr(w, 500, "db fout")
+		return
+	}
+	vps, err := s.store.VpsListForFamily(tenantID, ids)
 	if err != nil {
 		jsonErr(w, 500, "db fout")
 		return
@@ -351,6 +357,260 @@ func (s *Server) handlePortalTraffic(w http.ResponseWriter, r *http.Request) {
 		"graph": []map[string]any{},
 		"note":  "verkeersmeting volgt in een later milestone",
 	})
+}
+
+// ---------- portal: cloud (eigen VPS'en bouwen + sub-klanten) ----------
+
+// CustomerFamilyIDs: klant-id + directe sub-klanten (voor "mijn servers").
+// Een sub-klant ziet ook de servers van z'n parent (volledige familie).
+func (s *Store) CustomerFamilyIDs(tenantID, customerID int64) ([]int64, error) {
+	root := customerID
+	for depth := 0; depth < 5; depth++ {
+		c, err := s.CustomerOfTenant(tenantID, root)
+		if err != nil || c.ParentID <= 0 || c.ParentID == root {
+			break
+		}
+		root = c.ParentID
+	}
+	ids := []int64{root}
+	if root != customerID {
+		ids = append(ids, customerID)
+	}
+	subs, err := s.SubCustomersOf(tenantID, root)
+	if err != nil {
+		return ids, nil
+	}
+	for _, c := range subs {
+		if c.ID != customerID {
+			ids = append(ids, c.ID)
+		}
+	}
+	return ids, nil
+}
+
+// VpsListForFamily: vps'en van klant + sub-klanten.
+func (s *Store) VpsListForFamily(tenantID int64, custIDs []int64) ([]PortalVps, error) {
+	if len(custIDs) == 0 {
+		return nil, nil
+	}
+	args := []any{tenantID}
+	ph := make([]string, len(custIDs))
+	for i, id := range custIDs {
+		args = append(args, id)
+		ph[i] = fmt.Sprintf("$%d", i+2)
+	}
+	rows, err := s.db.Query(`SELECT `+vpsCols+` FROM vps WHERE tenant_id=$1 AND customer_id IN (`+strings.Join(ph, ",")+`) ORDER BY id DESC LIMIT 500`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PortalVps{}
+	for rows.Next() {
+		var (
+			v          PortalVps
+			customerID sql.NullInt64
+			createdAt  sql.NullTime
+		)
+		if err := rows.Scan(&v.ID, &v.TenantID, &v.NodeID, &v.VmID, &v.Name, &v.OS, &v.Status,
+			&v.Cores, &v.MemoryMB, &v.DiskGB, &v.IPv4, &v.ServerID, &customerID, &createdAt); err != nil {
+			return nil, err
+		}
+		if customerID.Valid {
+			v.CustomerID = customerID.Int64
+		}
+		if createdAt.Valid {
+			v.CreatedAt = &createdAt.Time
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// handlePortalCloudAccounts: cloud-accounts van de ingelogde klant (met gebruik + huidige prijzen).
+func (s *Server) handlePortalCloudAccounts(w http.ResponseWriter, r *http.Request) {
+	tenantID, customerID, err := s.portalAuth(r)
+	if err != nil {
+		jsonErr(w, http.StatusUnauthorized, "uitgelogd")
+		return
+	}
+	accs, err := s.store.CloudAccsList(tenantID)
+	if err != nil {
+		jsonErr(w, 500, "db fout")
+	}
+	mine := []CloudAcc{}
+	for _, a := range accs {
+		if a.CustomerID == customerID || s.store.CustomerIsDescendantOf(tenantID, customerID, a.CustomerID) {
+			mine = append(mine, a)
+		}
+	}
+	jsonOK(w, map[string]any{"accounts": mine, "pricing": s.store.CloudPricingGet(tenantID)})
+}
+
+// handlePortalCloudVM: POST — klant bouwt zelf een VPS binnen zijn eigen account-limieten.
+func (s *Server) handlePortalCloudVM(w http.ResponseWriter, r *http.Request) {
+	tenantID, customerID, err := s.portalAuth(r)
+	if err != nil {
+		jsonErr(w, http.StatusUnauthorized, "uitgelogd")
+		return
+	}
+	if r.Method != http.MethodPost || !s.portalCsrfCheck(r) {
+		jsonErr(w, http.StatusBadRequest, "POST + CSRF vereist")
+		return
+	}
+	var in struct {
+		AccountID int64  `json:"account_id"`
+		Name      string `json:"name"`
+		Cores     int    `json:"cores"`
+		MemoryMB  int    `json:"memory_mb"`
+		DiskGB    int    `json:"disk_gb"`
+		OS        string `json:"os"`
+		WithIP    bool   `json:"with_ip"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	if in.Name == "" || in.Cores <= 0 || in.MemoryMB <= 0 || in.DiskGB <= 0 {
+		jsonErr(w, http.StatusBadRequest, "naam, cores, memory_mb en disk_gb zijn vereist")
+		return
+	}
+	// account moet van de klant zelf zijn (of van één van zijn sub-klanten)
+	acc, err := s.store.CloudAccOf(tenantID, in.AccountID)
+	if err != nil || (acc.CustomerID != customerID && !s.store.CustomerIsDescendantOf(tenantID, customerID, acc.CustomerID)) {
+		jsonErr(w, http.StatusForbidden, "account niet van jou")
+		return
+	}
+	spec := map[string]any{
+		"name": in.Name, "cores": float64(in.Cores), "memory_mb": float64(in.MemoryMB),
+		"disk_gb": float64(in.DiskGB), "os": in.OS, "with_ip": in.WithIP,
+	}
+	jobID, price, err := s.CloudVMCreate(tenantID, in.AccountID, 0, spec)
+	if err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	_, _ = s.store.PortalAudit(tenantID, rCookie(r), "portal_cloud_vm", fmt.Sprintf("account:%d", in.AccountID), fmt.Sprintf("vps:%q cores:%d mem:%dMB disk:%dGB ip:%v prijs:%.2f", in.Name, in.Cores, in.MemoryMB, in.DiskGB, in.WithIP, price))
+	jsonOK(w, map[string]any{"ok": true, "job_id": jobID, "price_eur": price, "status": "queued"})
+}
+
+// handlePortalCloudQuote: POST — prijs berekenen zonder te bouwen (voor"wat gaat dit kosten?").
+func (s *Server) handlePortalCloudQuote(w http.ResponseWriter, r *http.Request) {
+	tenantID, _, err := s.portalAuth(r)
+	if err != nil {
+		jsonErr(w, http.StatusUnauthorized, "uitgelogd")
+		return
+	}
+	if r.Method != http.MethodPost {
+		jsonErr(w, http.StatusBadRequest, "POST alleen")
+		return
+	}
+	var in struct {
+		Cores    int  `json:"cores"`
+		MemoryMB int  `json:"memory_mb"`
+		DiskGB   int  `json:"disk_gb"`
+		WithIP   bool `json:"with_ip"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	p := s.store.CloudPricingGet(tenantID)
+	jsonOK(w, map[string]any{"price_eur": cloudVMPrice(p, in.Cores, in.MemoryMB, in.DiskGB, in.WithIP), "pricing": p})
+}
+
+// handlePortalSubCustomers: GET lijst; POST {action: add|delete|set_password, ...} — klant beheert zijn eigen sub-klanten.
+func (s *Server) handlePortalSubCustomers(w http.ResponseWriter, r *http.Request) {
+	tenantID, customerID, err := s.portalAuth(r)
+	if err != nil {
+		jsonErr(w, http.StatusUnauthorized, "uitgelogd")
+		return
+	}
+	if r.Method == http.MethodGet {
+		subs, _ := s.store.SubCustomersOf(tenantID, customerID)
+		jsonOK(w, map[string]any{"sub_customers": subs})
+		return
+	}
+	if r.Method != http.MethodPost || !s.portalCsrfCheck(r) {
+		jsonErr(w, http.StatusBadRequest, "POST + CSRF vereist")
+		return
+	}
+	var in struct {
+		Action   string `json:"action"`
+		ID       int64  `json:"id"`
+		Email    string `json:"email"`
+		Name     string `json:"name"`
+		Company  string `json:"company"`
+		Password string `json:"password"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	switch in.Action {
+	case "add":
+		if !validEmail(strings.TrimSpace(in.Email)) {
+			jsonErr(w, http.StatusBadRequest, "ongeldig e-mailadres")
+			return
+		}
+		if len(in.Password) < 8 {
+			jsonErr(w, http.StatusBadRequest, "wachtwoord min. 8 tekens")
+			return
+		}
+		if _, _, err := s.store.CustomerByEmail(tenantID, in.Email); err == nil {
+			jsonErr(w, http.StatusBadRequest, "e-mail is al in gebruik")
+			return
+		}
+		subHash, err := hashPassword(in.Password)
+		if err != nil {
+			jsonErr(w, 500, "hash fout")
+			return
+		}
+		subID, err := s.store.CustomerCreate(tenantID, in.Email, subHash, in.Name, in.Company, "active")
+		if err != nil {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		// koppel als sub-klant
+		if _, err := s.store.dbExec(`UPDATE customers SET parent_id=$3 WHERE id=$2 AND tenant_id=$1`, tenantID, subID, customerID); err != nil {
+			jsonErr(w, 500, "koppeling mislukt")
+			return
+		}
+		_, _ = s.store.PortalAudit(tenantID, rCookie(r), "portal_sub_add", fmt.Sprintf("customer:%d", subID), fmt.Sprintf("parent:%d email:%s", customerID, in.Email))
+		jsonOK(w, map[string]any{"ok": true, "id": subID})
+	case "delete":
+		// alleen eigen directe sub-klant
+		if !s.store.CustomerIsDescendantOf(tenantID, customerID, in.ID) {
+			jsonErr(w, http.StatusForbidden, "geen jouw sub-klant")
+			return
+		}
+		if _, err := s.store.dbExec(`DELETE FROM customers WHERE id=$2 AND tenant_id=$1 AND parent_id=$3`, tenantID, in.ID, customerID); err != nil {
+			jsonErr(w, 500, "verwijderen mislukt")
+			return
+		}
+		_, _ = s.store.PortalAudit(tenantID, rCookie(r), "portal_sub_delete", fmt.Sprintf("customer:%d", in.ID), "")
+		jsonOK(w, map[string]any{"ok": true})
+	case "set_password":
+		if !s.store.CustomerIsDescendantOf(tenantID, customerID, in.ID) {
+			jsonErr(w, http.StatusForbidden, "geen jouw sub-klant")
+			return
+		}
+		if len(in.Password) < 8 {
+			jsonErr(w, http.StatusBadRequest, "wachtwoord min. 8 tekens")
+			return
+		}
+		subHash, herr := hashPassword(in.Password)
+		if herr != nil {
+			jsonErr(w, 500, "hash fout")
+			return
+		}
+		if _, err := s.store.CustomerSetPassword(tenantID, in.ID, subHash); err != nil {
+			jsonErr(w, 500, "opslaan mislukt")
+			return
+		}
+		jsonOK(w, map[string]any{"ok": true})
+	default:
+		jsonErr(w, http.StatusBadRequest, "onbekende action")
+	}
 }
 
 // ---------- admin: customers CRUD ----------

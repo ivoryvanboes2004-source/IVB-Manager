@@ -41,9 +41,12 @@ type PortalCustomer struct {
 	Name         string     `json:"name"`
 	Company      string     `json:"company"`
 	Status       string     `json:"status"`
+	ParentID     int64      `json:"parent_id"`
+	ParentName   string     `json:"parent_name,omitempty"`
 	CreatedAt    *time.Time `json:"created_at,omitempty"`
 }
 
+// vpsCols met prijs (servers.price_eur via JOIN) — vps-tabel heeft zelf geen prijs.
 const vpsCols = `id, tenant_id, node_id, vmid, COALESCE(name,''), COALESCE(os,''), COALESCE(status,''), COALESCE(cores,0), COALESCE(memory_mb,0), COALESCE(disk_gb,0), COALESCE(ipv4,''), COALESCE(server_id,0), COALESCE(customer_id,0), created_at`
 
 func scanPortalVps(row *sql.Row) (PortalVps, error) {
@@ -199,9 +202,40 @@ func nullID(id int64) any {
 
 // ---------- customers (portal-login-identiteit) ----------
 
+// CustomerList (tenant-scope) — nu met parent-info.
 func (s *Store) CustomerList(tenantID int64) ([]PortalCustomer, error) {
+	rows, err := s.db.Query(`SELECT c.id, c.tenant_id, c.email, c.name, COALESCE(c.company,''), COALESCE(c.status,'active'), c.parent_id, COALESCE(p.name,''), c.created_at
+		FROM customers c LEFT JOIN customers p ON p.id=c.parent_id
+		WHERE c.tenant_id=$1 ORDER BY c.id DESC LIMIT 1000`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PortalCustomer{}
+	for rows.Next() {
+		var (
+			c         PortalCustomer
+			parentID  sql.NullInt64
+			createdAt sql.NullTime
+		)
+		if err := rows.Scan(&c.ID, &c.TenantID, &c.Email, &c.Name, &c.Company, &c.Status, &parentID, &c.ParentName, &createdAt); err != nil {
+			return nil, err
+		}
+		if parentID.Valid {
+			c.ParentID = parentID.Int64
+		}
+		if createdAt.Valid {
+			c.CreatedAt = &createdAt.Time
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// SubCustomersOf: directe sub-klanten van een klant.
+func (s *Store) SubCustomersOf(tenantID, parentID int64) ([]PortalCustomer, error) {
 	rows, err := s.db.Query(`SELECT id, tenant_id, email, name, COALESCE(company,''), COALESCE(status,'active'), created_at
-		FROM customers WHERE tenant_id=$1 ORDER BY id DESC LIMIT 500`, tenantID)
+		FROM customers WHERE tenant_id=$1 AND parent_id=$2 ORDER BY id`, tenantID, parentID)
 	if err != nil {
 		return nil, err
 	}
@@ -223,14 +257,23 @@ func (s *Store) CustomerList(tenantID int64) ([]PortalCustomer, error) {
 	return out, rows.Err()
 }
 
+// CustomerIsDescendantOf: is sub een (directe) sub-klant van parent?
+// (1 niveau diep — sub-klanten van sub-klanten zijn niet toegestaan.)
+func (s *Store) CustomerIsDescendantOf(tenantID, parent, sub int64) bool {
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM customers WHERE tenant_id=$1 AND id=$2 AND parent_id=$3`, tenantID, sub, parent).Scan(&n)
+	return n > 0
+}
+
+// CustomerOfTenant haalt één klant op (tenant-scope).
 func (s *Store) CustomerOfTenant(tenantID, customerID int64) (PortalCustomer, error) {
 	var (
 		c         PortalCustomer
 		createdAt sql.NullTime
 	)
-	row := s.db.QueryRow(`SELECT id, tenant_id, email, name, COALESCE(company,''), COALESCE(status,'active'), created_at
-		FROM customers WHERE id=$1 AND tenant_id=$2`, customerID, tenantID)
-	if err := row.Scan(&c.ID, &c.TenantID, &c.Email, &c.Name, &c.Company, &c.Status, &createdAt); err != nil {
+	row := s.db.QueryRow(`SELECT c.id, c.tenant_id, c.email, c.name, COALESCE(c.company,''), COALESCE(c.status,'active'), COALESCE(c.parent_id,0), c.created_at
+		FROM customers c WHERE c.id=$1 AND c.tenant_id=$2`, customerID, tenantID)
+	if err := row.Scan(&c.ID, &c.TenantID, &c.Email, &c.Name, &c.Company, &c.Status, &c.ParentID, &createdAt); err != nil {
 		if err == sql.ErrNoRows {
 			return c, errors.New("klant niet gevonden")
 		}
@@ -250,9 +293,9 @@ func (s *Store) CustomerByEmail(tenantID int64, email string) (PortalCustomer, s
 		hash      string
 		createdAt sql.NullTime
 	)
-	row := s.db.QueryRow(`SELECT id, tenant_id, email, password_hash, name, COALESCE(company,''), COALESCE(status,'active'), created_at
-		FROM customers WHERE tenant_id=$1 AND lower(email)=$2`, tenantID, strings.ToLower(strings.TrimSpace(email)))
-	if err := row.Scan(&c.ID, &c.TenantID, &c.Email, &hash, &c.Name, &c.Company, &c.Status, &createdAt); err != nil {
+	row := s.db.QueryRow(`SELECT c.id, c.tenant_id, c.email, c.password_hash, c.name, COALESCE(c.company,''), COALESCE(c.status,'active'), COALESCE(c.parent_id,0), c.created_at
+		FROM customers c WHERE c.tenant_id=$1 AND lower(c.email)=$2`, tenantID, strings.ToLower(strings.TrimSpace(email)))
+	if err := row.Scan(&c.ID, &c.TenantID, &c.Email, &hash, &c.Name, &c.Company, &c.Status, &c.ParentID, &createdAt); err != nil {
 		if err == sql.ErrNoRows {
 			return c, "", errors.New("klant niet gevonden")
 		}

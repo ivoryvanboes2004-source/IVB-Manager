@@ -526,12 +526,25 @@ views.server = async () => {
   let smp = { samples: [] };
   try { smp = await api("/api/servers/samples?server_id=" + id); } catch (e) {}
   const S = (smp && smp.samples || []).slice().reverse();
-  const spark = (vals, cls, max) => {
-    const w = 560, h = 110, n = vals.length || 1;
-    const mx = max || Math.max(...vals, 1);
-    const pts = vals.map((v, i) => `${(i / (n - 1 || 1)) * w},${h - (v / mx) * (h - 8) - 4}`);
-    return `<svg class="chart ${cls}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline fill="none" stroke="var(--acc)" stroke-width="2" points="${pts.join(" ")}"/><polygon fill="rgba(91,140,255,.14)" points="0,${h} ${pts.join(" ")} ${w},${h}"/></svg>`;
+  const dec = (x, d) => (x == null ? "—" : Number(x).toFixed(d == null ? 1 : d).replace(".", ","));
+  const fmtBps = (b) => b >= 1048576 ? dec(b / 1048576) + " MB/s" : b >= 1024 ? dec(b / 1024) + " KB/s" : Math.round(b) + " B/s";
+  const fmtSize = (mb) => mb >= 1024 ? dec(mb / 1024) + " GB" : Math.round(mb) + " MB";
+  const fmtTimeLabel = (at) => (at || "").slice(11, 16) || "?";
+  const cCpu = "#5B8CFF", cMem = "#8A5CFF", cRx = "#39D98A", cTx = "#FFB547";
+  const spark = (series, opts = {}) => {
+    const w = 560, h = 130, n = (series[0].vals.length) || 1;
+    const mx = opts.max != null ? opts.max : Math.max(...series.flatMap((s) => s.vals), opts.eps || 1);
+    const y = (v) => h - (v / mx) * (h - 12) - 4;
+    const grid = [0.25, 0.5, 0.75].map((f) => `<line x1="0" y1="${y(mx * f)}" x2="${w}" y2="${y(mx * f)}" stroke="rgba(255,255,255,.07)" stroke-width="1" stroke-dasharray="3 5"/>`).join("");
+    const body = series.map((s) => {
+      const pts = s.vals.map((v, i) => `${(i / (n - 1 || 1)) * w},${y(v)}`);
+      return (s.fill === false ? `` : `<polygon fill="${s.color}" opacity=".10" points="0,${h} ${pts.join(" ")} ${w},${h}"/>`)
+        + `<polyline fill="none" stroke="${s.color}" stroke-width="2.5" points="${pts.join(" ")}"/>`;
+    }).join("");
+    const dots = series.map((s) => { const v = s.vals[s.vals.length - 1]; return v == null || !s.vals.length ? `` : `<circle cx="${w}" cy="${y(v)}" r="4" fill="${s.color}"/>`; }).join("");
+    return `<svg class="chart ${opts.cls || ""}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${grid}${body}${dots}</svg>`;
   };
+  const stats = (vals) => ({ now: vals.length ? vals[vals.length - 1] : 0, avg: vals.filter((v) => v > 0).reduce((a, b) => a + b, 0) / Math.max(1, vals.filter((v) => v > 0).length), peak: Math.max(...vals, 0) });
   const cpuV = S.map((m) => +m.cpu_pct || 0);
   const memV = S.map((m) => +m.mem_pct || 0);
   const rxB = S.map((m) => +m.rx_bytes || 0);
@@ -559,18 +572,25 @@ views.server = async () => {
     ${live && live.net_in_mb != null ? bar(Math.min(100, (live.net_in_mb + live.net_out_mb) / 1024 / 10), "Netwerk (sessie)", (live.net_in_mb / 1024).toFixed(2) + " / " + (live.net_out_mb / 1024).toFixed(2) + " GB") : ""}
     ${live ? "" : `<span class="mut">Live-metrics niet beschikbaar (node offline?) — grafieken gebruiken de 5-min-sync.</span>`}
   </div>
-  ${S.length ? `
-  <div class="card chartcard"><h3>CPU — laatste ${S.length} sync-punten (5 min)</h3>${spark(cpuV, "c-cpu", 100)}</div>
-  <div class="card chartcard"><h3>Geheugen %</h3>${spark(memV, "c-mem", 100)}</div>
-  <div class="card chartcard"><h3>Netwerk in (bytes/s)</h3>${spark(rxB, "c-rx")}</div>
-  <div class="card chartcard"><h3>Netwerk uit (bytes/s)</h3>${spark(txB, "c-tx")}</div>` : `<div class="card"><b class="mut">Nog geen grafiekdata.</b><p class="hint">De auto-sync verzamelt elke 5 minuten metingen — kom over een half uurtje terug.</p></div>`}
+  ${S.length ? (() => {
+    const cu = stats(cpuV), me = stats(memV), rx = stats(rxB), tx = stats(txB);
+    const memTotalMB = live && live.mem_total_mb ? live.mem_total_mb : ((x.memory_mb || 0));
+    const memUsedNow = live && live.mem_used_mb ? live.mem_used_mb : (memTotalMB * me.now / 100);
+    const memNowPct = memTotalMB ? me.now : 0;
+    const head = (title, nowTxt) => `<div class="chart-head"><h3>${title}</h3><b class="chart-now">${nowTxt}</b></div>`;
+    const axis = `<div class="chart-axis"><span>${fmtTimeLabel(S[0].at)}</span><span class="mut2">${S.length} punten · elke 5 min</span><span>${fmtTimeLabel(S[S.length - 1].at)}</span></div>`;
+    const cpuCard = `<div class="card chartcard">${head("CPU", dec(cu.now) + "%")}<span class="chart-sub">gem ${dec(cu.avg)}% · piek ${dec(cu.peak)}%</span>${spark([{ vals: cpuV, color: cCpu }], { max: 100 })}${axis}</div>`;
+    const memCard = `<div class="card chartcard">${head("Geheugen", `${fmtSize(memUsedNow)} van ${fmtSize(memTotalMB)}`)}<span class="chart-sub">nu ${dec(memNowPct, 0)}% · gem ${dec(me.avg, 0)}% · piek ${dec(me.peak, 0)}%</span>${spark([{ vals: memV, color: cMem }], { max: 100 })}${axis}</div>`;
+    const netCard = `<div class="card chartcard">${head("Netwerk", `<span style="color:${cRx}">${fmtBps(rx.now)} ↓</span> · <span style="color:${cTx}">${fmtBps(tx.now)} ↑</span>`)}<span class="chart-sub">piek in ${fmtBps(rx.peak)} · piek uit ${fmtBps(tx.peak)} · <span style="color:${cRx}">■ in</span> <span style="color:${cTx}">■ uit</span></span>${spark([{ vals: rxB, color: cRx }, { vals: txB, color: cTx }])}${axis}</div>`;
+    return cpuCard + memCard + netCard;
+  })() : `<div class="card"><b class="mut">Nog geen grafiekdata.</b><p class="hint">De auto-sync verzamelt elke 5 minuten metingen — kom over een half uurtje terug.</p></div>`}
   <div class="card actions-card">
-    <h3>Acties</h3>
-    <div class="p-actions">
-      <button class="mini" data-act="start" title="Start"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 5v14l12-7z"/></svg> Start</button>
-      <button class="mini" data-act="shutdown" title="Shutdown"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.2 7.2a8 8 0 1 0 11.6 0"/></svg> Shutdown</button>
-      <button class="mini" data-act="reboot" title="Reboot"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 5v6h-6"/></svg> Reboot</button>
-      <button class="mini warnm" data-act="stop" title="Stop"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Stop</button>
+    <h3>⚡ Acties</h3>
+    <div class="p-actions power-grid">
+      <button class="pwbtn pw-start" data-act="start"><span class="pwi" style="color:${cRx}">▶</span><b>Start</b><span>VM aanzetten</span></button>
+      <button class="pwbtn pw-reboot" data-act="reboot"><span class="pwi" style="color:${cTx}">⟳</span><b>Reboot</b><span>netjes herstarten</span></button>
+      <button class="pwbtn pw-shutdown" data-act="shutdown"><span class="pwi" style="color:${cCpu}">⏻</span><b>Shutdown</b><span>netjes uitzetten</span></button>
+      <button class="pwbtn pw-stop" data-act="stop"><span class="pwi" style="color:#FF5C7A">■</span><b>Force stop</b><span>direct uit</span></button>
     </div>
     ${ip ? `<button class="c-btn sec rdnsedit" data-id="${id}" data-ip="${esc(ip)}" data-rdns="${esc(x.rdns || "")}">rDNS instellen…</button>` : ""}
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -1273,7 +1293,12 @@ function bindIPAM() {
   });
 }
 function bindServerDetail() {
-  $$("#view .p-actions button").forEach((b) => b.onclick = () => act(new URLSearchParams(location.hash.split("?")[1] || "").get("id"), b.dataset.act));
+  $$("#view .p-actions button").forEach((b) => b.onclick = () => {
+    const a = b.dataset.act;
+    const asks = { shutdown: "VM netjes uitzetten?? Klik OK om door te gaan.", reboot: "VM herstarten? Korte onderbreking. Doorgaan?", stop: "FORCE STOP: VM direct uit, niet netjes. Doorgaan?" };
+    if (asks[a] && !confirm(asks[a])) return;
+    act(new URLSearchParams(location.hash.split("?")[1] || "").get("id"), a);
+  });
   $$("#view .rdnsedit").forEach((b) => b.onclick = async () => {
     const cur = b.dataset.rdns || "";
     const h = prompt(`rDNS voor ${b.dataset.ip}\n(leeg = wissen):`, cur);

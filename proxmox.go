@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -32,10 +33,9 @@ type PveNode struct {
 }
 
 // NodeSync pulls VMs from a Proxmox node and upserts them.
-func (s *Server) NodeSync(nodeID int64) (map[string]any, error) {
-	uc := authFrom2()
-	_ = uc
-	name, host, tokenID, secret, err := s.store.NodeSecret(s.syncTenantID(), nodeID)
+// tenantID expliciet: de achtergrond-ticker heeft geen request-context (lastTenant=0).
+func (s *Server) NodeSync(tenantID, nodeID int64) (map[string]any, error) {
+	name, host, tokenID, secret, err := s.store.NodeSecret(tenantID, nodeID)
 	if err != nil {
 		return nil, errors.New("node niet gevonden")
 	}
@@ -45,7 +45,7 @@ func (s *Server) NodeSync(nodeID int64) (map[string]any, error) {
 
 	ns, err := client.ListNodes()
 	if err != nil {
-		_, _ = s.store.dbExec(`UPDATE nodes SET status='offline', last_sync=now() WHERE id=$1 AND tenant_id=$2`, nodeID, s.syncTenantID())
+		_, _ = s.store.dbExec(`UPDATE nodes SET status='offline', last_sync=now() WHERE id=$1 AND tenant_id=$2`, nodeID, tenantID)
 		return nil, fmt.Errorf("proxmox onbereikbaar: %w", err)
 	}
 	totalCores := 0
@@ -54,21 +54,70 @@ func (s *Server) NodeSync(nodeID int64) (map[string]any, error) {
 	}
 	vms, err := client.ListVMs(name)
 	if err != nil {
-		_, _ = s.store.dbExec(`UPDATE nodes SET status='offline', last_sync=now() WHERE id=$1 AND tenant_id=$2`, nodeID, s.syncTenantID())
+		_, _ = s.store.dbExec(`UPDATE nodes SET status='offline', last_sync=now() WHERE id=$1 AND tenant_id=$2`, nodeID, tenantID)
 		return nil, fmt.Errorf("proxmox VM-lijst: %w", err)
 	}
-	ins, upd, err := s.store.ServersUpsertFromPVEMetrics(s.syncTenantID(), nodeID, vms, time.Now())
+	ins, upd, err := s.store.ServersUpsertFromPVEMetrics(tenantID, nodeID, vms, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	_ = s.store.VpsMetricsSync(s.syncTenantID(), nodeID)
+	_ = s.store.VpsMetricsSync(tenantID, nodeID)
+	s.storeServerSamples(tenantID, name, vms)
 	_, _ = s.store.dbExec(`UPDATE nodes SET status='online', core_count=$3, pve_version=$4, last_sync=now() WHERE id=$1 AND tenant_id=$2`,
-		nodeID, s.syncTenantID(), totalCores, pveVersionOf(ns))
+		nodeID, tenantID, totalCores, pveVersionOf(ns))
 
 	return map[string]any{
 		"node": name, "status": "online", "cores": totalCores,
 		"vms_inserted": ins, "vms_updated": upd,
 	}, nil
+}
+
+// storeServerSamples: per VM op deze node live-metrics ophalen en als 5-min-sample bewaren.
+// Best-effort: grafiekdata mag sync nooit breken.
+func (s *Server) storeServerSamples(tenantID int64, nodeName string, vms []VmResource) {
+	go func() {
+		for _, vm := range vms {
+			data, err := s.pveClient(tenantID, nodeName).do("GET",
+				fmt.Sprintf("/nodes/%s/qemu/%d/status/current", nodeName, vm.VMID), nil, false)
+			if err != nil || data == nil {
+				continue
+			}
+			var cur pveVmCurrent
+			if json.Unmarshal(data, &cur) != nil {
+				continue
+			}
+			var svID int64
+			_ = s.store.db.QueryRow(`SELECT id FROM servers WHERE tenant_id=$1 AND pve_member=$2 AND vmid=$3`, tenantID, nodeName, vm.VMID).Scan(&svID)
+			if svID == 0 {
+				continue
+			}
+			memPct := 0.0
+			if cur.MaxMem > 0 {
+				memPct = float64(cur.Mem) / float64(cur.MaxMem) * 100
+			}
+			s.store.VmSamplePut(tenantID, svID, vm.VMID, cur.CPU*100, memPct, cur.NetIn, cur.NetOut, cur.Status)
+		}
+	}()
+}
+
+// pveClient: nieuwe client met de secrets van een tenant+node-naam.
+func (s *Server) pveClient(tenantID int64, nodeName string) *ProxmoxClient {
+	rows, err := s.store.db.Query(`SELECT host, token_id, secret FROM nodes WHERE tenant_id=$1 AND name=$2 AND node_type='proxmox' LIMIT 1`, tenantID, nodeName)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var host, tokenID, sealed string
+	if !rows.Next() {
+		return nil
+	}
+	if err := rows.Scan(&host, &tokenID, &sealed); err != nil {
+		return nil
+	}
+	c := NewProxmoxClient(host, tokenID, unseal(sealed))
+	c.Token = tokenID
+	c.Secret = unseal(sealed)
+	return c
 }
 
 func pveVersionOf(ns []PveNode) string {

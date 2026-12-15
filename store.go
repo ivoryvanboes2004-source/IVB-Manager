@@ -293,6 +293,149 @@ func (s *Store) ServerList(tenantID int64, limit int) ([]VmServer, error) {
 	return out, rows.Err()
 }
 
+// RdnsEntry: één rDNS-record voor de subnet-overzichtspagina.
+type RdnsEntry struct {
+	ServerID   int64  `json:"server_id"`
+	VmID       int    `json:"vmid"`
+	Name       string `json:"name"`
+	Node       string `json:"node"`
+	IP         string `json:"ip"`
+	Rdns       string `json:"rdns"`
+	Status     string `json:"status"`
+	InPowerDNS bool   `json:"in_powerdns"`
+}
+
+// RdnsOverview: alle rDNS-rijen voor een tenant, gegroepeerd per /24-zone.
+func (s *Store) RdnsOverview(tenantID int64) ([]RdnsEntry, error) {
+	rows, err := s.db.Query(`
+		SELECT sv.id, sv.vmid, COALESCE(sv.name,''), COALESCE(sv.pve_member,''),
+		       COALESCE(NULLIF(sv.ip_address,''), split_part(COALESCE(sv.tags,''), ' ', 1)),
+		       COALESCE(sv.rdns,''), COALESCE(sv.status,'')
+		FROM servers sv
+		WHERE sv.tenant_id=$1 AND (COALESCE(NULLIF(sv.ip_address,''), split_part(COALESCE(sv.tags,''), ' ', 1)) <> '')
+		ORDER BY 5`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RdnsEntry{}
+	for rows.Next() {
+		var e RdnsEntry
+		if err := rows.Scan(&e.ServerID, &e.VmID, &e.Name, &e.Node, &e.IP, &e.Rdns, &e.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// RdnsHistoryAdd: log een rDNS-wijziging.
+func (s *Store) RdnsHistoryAdd(tenantID, serverID int64, ip, hostname, action string) {
+	_, _ = s.dbExec(`INSERT INTO rdns_history (tenant_id, server_id, ip, hostname, action) VALUES ($1,$2,$3,$4,$5)`,
+		tenantID, serverID, ip, strings.ToLower(hostname), action)
+}
+
+// RdnsHistoryList: laatste N rDNS-mutaties van een tenant.
+func (s *Store) RdnsHistoryList(tenantID int64, limit int) ([]map[string]any, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`SELECT h.ip, COALESCE(h.hostname,''), h.action, to_char(h.created_at,'DD-MM HH24:MI'),
+		COALESCE(sv.name,''), sv.vmid
+		FROM rdns_history h LEFT JOIN servers sv ON sv.id = h.server_id
+		WHERE h.tenant_id=$1 ORDER BY h.created_at DESC LIMIT $2`, tenantID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		ip, host, act, at, nm := "", "", "", "", ""
+		var vmid int
+		if err := rows.Scan(&ip, &host, &act, &at, &nm, &vmid); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{"ip": ip, "hostname": host, "action": act, "at": at, "server": nm, "vmid": vmid})
+	}
+	return out, rows.Err()
+}
+
+// VmSamplePut: bewaar één metric-punt per server uit de PVE-live-status (door auto-sync aangeroepen; REPLACE op (tenant,server,minute)).
+func (s *Store) VmSamplePut(tenantID, serverID int64, vmid int, cpuPct, memPct float64, rx, txBytes int64, status string) {
+	// één punt per 5-min-blok: afgeronde timestamp als unieke sleutel
+	_, _ = s.dbExec(`INSERT INTO server_metrics (tenant_id, server_id, vmid, cpu_pct, mem_pct, rx_bytes, tx_bytes, status, collected_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8, to_timestamp(floor(extract(epoch from now())/300)*300))
+		ON CONFLICT (tenant_id, server_id, collected_at) DO UPDATE SET
+		  cpu_pct=EXCLUDED.cpu_pct, mem_pct=EXCLUDED.mem_pct, rx_bytes=EXCLUDED.rx_bytes,
+		  tx_bytes=EXCLUDED.tx_bytes, status=EXCLUDED.status`, tenantID, serverID, vmid, cpuPct, memPct, rx, txBytes, status)
+}
+
+// ServerIDsForNode: id+vmid van alle servers op een node (voor sample-mirror na sync).
+func (s *Store) ServerIDsForNode(tenantID, nodeID int64) ([]struct {
+	ID   int64
+	VmID int
+}, error) {
+	rows, err := s.db.Query(`SELECT id, vmid FROM servers WHERE tenant_id=$1 AND node_id=$2`, tenantID, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []struct {
+		ID   int64
+		VmID int
+	}
+	for rows.Next() {
+		var r struct {
+			ID   int64
+			VmID int
+		}
+		if err := rows.Scan(&r.ID, &r.VmID); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// RdnsSample: één 5-min-metapunt (uit de auto-sync) voor grafieken.
+type RdnsSample struct {
+	At        string  `json:"at"`
+	CPUPct    float64 `json:"cpu_pct"`
+	MemPct    float64 `json:"mem_pct"`
+	RxB       float64 `json:"rx_b"`
+	TxB       float64 `json:"tx_b"`
+	RxBytes   float64 `json:"rx_bytes"`
+	TxBytes   float64 `json:"tx_bytes"`
+	Rx        float64 `json:"rx"`
+	Tx        float64 `json:"tx"`
+	Status    string  `json:"status"`
+	UpdatedAt string  `json:"-"`
+}
+
+// RdnsSamplesGet: laatste N samples uit server_metrics (door de auto-sync gevuld).
+func (s *Store) RdnsSamplesGet(tenantID, serverID int64, limit int) ([]RdnsSample, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 144
+	}
+	rows, err := s.db.Query(`SELECT to_char(collected_at,'YYYY-MM-DD"T"HH24:MI:SSZ'),
+		COALESCE(cpu_pct,0), COALESCE(mem_pct,0), COALESCE(rx_bytes,0), COALESCE(tx_bytes,0), COALESCE(status,'')
+		FROM server_metrics WHERE server_id=$1 AND tenant_id=$2 ORDER BY collected_at DESC LIMIT $3`, serverID, tenantID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RdnsSample{}
+	for rows.Next() {
+		var m RdnsSample
+		if err := rows.Scan(&m.At, &m.CPUPct, &m.MemPct, &m.RxBytes, &m.TxBytes, &m.Status); err != nil {
+			return nil, err
+		}
+		m.Rx, m.Tx = m.RxBytes, m.TxBytes
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 // server action with ownership check
 func (s *Store) ServerOfTenant(tenantID, serverID int64) (VmServer, error) {
 	var sv VmServer

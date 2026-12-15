@@ -206,7 +206,7 @@ ${s.map((x) => {
   const nm = (x.name || "vm-"+x.vmid);
   const search = (nm+" "+x.vmid+" "+ip+" "+(x.pve_member||("node "+x.node_id))).toLowerCase();
   return `
-  <div class="srv-card${on ? " is-on" : ""}" data-id="${x.id}" data-name="${esc(nm.toLowerCase())}" data-st="${esc(st(x))}" data-ip="${esc(ip)}" data-cores="${x.cores||0}" data-mem="${memGB(x)||0}" data-disk="${x.disk_gb||0}" data-search="${esc(search)}">
+  <div class="srv-card${on ? " is-on" : ""}" data-id="${x.id}" data-open="${x.id}" data-name="${esc(nm.toLowerCase())}" data-st="${esc(st(x))}" data-ip="${esc(ip)}" data-cores="${x.cores||0}" data-mem="${memGB(x)||0}" data-disk="${x.disk_gb||0}" data-search="${esc(search)}">
     <div class="srv-head">
       <span class="srv-dot.${on ? "on" : "off"}"></span>
       <div class="srv-name">${esc(x.name || "vm-" + x.vmid)}<span class="srv-node">${esc(x.pve_member || ("node " + x.node_id))} · VMID ${x.vmid}</span></div>
@@ -228,6 +228,56 @@ ${s.map((x) => {
 }).join("")}
 </div>
 <div id="vps-none" style="display:none" class="c-empty"><b>Geen servers gevonden</b><p class="hint">Pas je zoekopdracht of filter aan.</p></div>`;
+};
+
+views.rdns = async () => {
+  const d = await api("/api/rdns/overview");
+  const E = d.entries || [];
+  const zones = d.zones || [];
+  const hist = d.history || [];
+  const rows = [...E].sort((a, b) => {
+    const pa = a.ip.split("."), pb = b.ip.split(".");
+    for (let i = 0; i < 4; i++) { if (+pa[i] !== +pb[i]) return +pa[i] - +pb[i]; }
+    return 0;
+  });
+  const zoneGroups = {};
+  rows.forEach((e) => { const p = e.ip.split("."); const z = p.length === 4 ? p.slice(0, 3).join(".") : "onbekend"; (zoneGroups[z] = zoneGroups[z] || []).push(e); });
+  const fmtPtr = (e) => e.rdns ? esc(e.rdns) : `<span class="mut2">— (geen PTR)</span>`;
+  const ptrCell = (e) => `<td><span class="mono">${fmtPtr(e)}</span> <button class="mini rdnsedit" data-id="${e.server_id}" data-ip="${esc(e.ip)}" data-rdns="${esc(e.rdns || "")}" title="Wijzigen"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>${e.in_powerdns ? `<span class="rdns-tag ok">PDNS</span>` : `<span class="rdns-tag">lokaal</span>`}</td>`;
+  return `
+<div class="pagehead">
+  <div><h1>rDNS / PTR-beheer</h1><p class="ph-sub">${E.length} IP's met PTR-rijen · ${zones.map((z) => `${esc(z.zone)} (${z.count})`).join(" · ")}</p></div>
+  <a class="c-btn sec" href="https://www.cloudflare.com/inspectdomain/" target="_blank" rel="noopener">Wereldcheck ↗</a>
+</div>
+<div class="rdns-notice">Zones lopen via de PowerDNS-master (ns1/ns2.ivb-netwerk.nl). De IPXO-delegatie (owner-stap in de IPXO-portal) stuurt wereldwijde queries hiernaartoe.</div>
+${Object.keys(zoneGroups).sort().map((z) => `
+<div class="zone-block">
+  <div class="zone-head"><h3>${esc(z)}.0/24</h3><span class="mut">${zoneGroups[z].length} adressen</span></div>
+  <div class="card table-wrap"><table class="t">
+    <thead><tr><th>IP</th><th>VPS</th><th>Status</th><th>PTR-record</th><th></th></tr></thead>
+    <tbody>
+    ${zoneGroups[z].map((e) => `
+      <tr>
+        <td><span class="mono">${esc(e.ip)}</span></td>
+        <td>${esc(e.name || "vm-" + e.vmid)} <span class="mut2">#${e.vmid}${e.node ? " · " + esc(e.node) : ""}</span></td>
+        <td>${pill(e.status)}</td>
+        ${ptrCell(e)}
+        <td></td>
+      </tr>`).join("")}
+    </tbody>
+  </table></div>
+</div>`).join("")}
+<div class="card">
+  <h3>Recente wijzigingen</h3>
+  <div class="t-wrap"><table class="t">
+    <thead><tr><th>Wanneer</th><th>IP</th><th>Actie</th><th>Hostname</th><th>Server</th></tr></thead>
+    <tbody>
+    ${hist.length ? hist.map((h) => `
+      <tr><td class="mono">${esc(h.at)}</td><td><span class="mono">${esc(h.ip)}</span></td><td><span class="pill ${h.action === "zet" ? "running" : "stopped"}">${esc(h.action)}</span></td><td><span class="mono">${esc(h.hostname || "(gewist)")}</span></td><td>${esc(h.server || "")} ${h.vmid ? `<span class="mut2">#${h.vmid}</span>` : ""}</td></tr>
+    `).join("") : `<tr><td colspan="5" class="mut">Nog geen wijzigingen gelogd.</td></tr>`}
+    </tbody>
+  </table></div>
+</div>`;
 };
 
 views.nodes = async () => {
@@ -274,6 +324,73 @@ views.nodes = async () => {
 <tr><td class="tdname">${esc(x.name)}</td><td><span class="typechip">${esc(x.node_type)}</span></td><td class="mono">${esc(x.host)}</td>
 <td>${pill(x.status)}</td><td class="mono">${esc(x.pve_version || "—")}</td><td class="mono mut">${esc(x.last_sync || "nog niet")}</td>
 <td class="actions"><button class="mini" data-sync="${x.id}">sync</button><button class="mini" data-nodedel="${x.id}" title="verwijderen">✕</button></td></tr>`).join("") || `<tr><td colspan="7" class="empty">Nog geen nodes gekoppeld</td></tr>`}</tbody></table></div></div>`;
+};
+
+views.server = async () => {
+  const q = new URLSearchParams(location.hash.split("?")[1] || "");
+  const id = Number(q.get("id") || 0);
+  if (!id) { location.hash = "#/servers"; return `<div class="card">Geen server geselecteerd.</div>`; }
+  const d = await api("/api/servers");
+  const x = (d.servers || []).find((y) => Number(y.id) === id);
+  if (!x) return `<div class="card center"><b>Server niet gevonden.</b><br><a class="c-btn sec" href="#/servers">← terug naar VPS</a></div>`;
+  const st = x.status || "unknown";
+  const ip = x.ip_address || netTag(x);
+  const on = st === "running";
+  const gb = (mb) => (mb / 1024).toFixed(1) + " GB";
+  let live = null;
+  try { live = await api("/api/servers/live?server_id=" + id); } catch (e) {}
+  let smp = { samples: [] };
+  try { smp = await api("/api/servers/samples?server_id=" + id); } catch (e) {}
+  const S = (smp && smp.samples || []).slice().reverse();
+  const spark = (vals, cls, max) => {
+    const w = 560, h = 110, n = vals.length || 1;
+    const mx = max || Math.max(...vals, 1);
+    const pts = vals.map((v, i) => `${(i / (n - 1 || 1)) * w},${h - (v / mx) * (h - 8) - 4}`);
+    return `<svg class="chart ${cls}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline fill="none" stroke="var(--acc)" stroke-width="2" points="${pts.join(" ")}"/><polygon fill="rgba(91,140,255,.14)" points="0,${h} ${pts.join(" ")} ${w},${h}"/></svg>`;
+  };
+  const cpuV = S.map((m) => +m.cpu_pct || 0);
+  const memV = S.map((m) => +m.mem_pct || 0);
+  const rxB = S.map((m) => +m.rx_bytes || 0);
+  const txB = S.map((m) => +m.tx_bytes || 0);
+  const bar = (pct, label, sub) => `<div class="meter"><div class="meter-top"><span>${label}</span><span class="mono">${sub}</span></div><div class="meter-bar"><i style="width:${Math.min(100, pct)}%"></i></div></div>`;
+  const memUsed = live && live.mem_used_mb ? live.mem_used_mb : null;
+  const memPct = live && live.mem_total_mb ? (live.mem_used_mb / live.mem_total_mb) * 100 : (memV.length ? memV[memV.length - 1] : 0);
+  const cpuPct = live && live.cpu_pct != null ? (live.cpu_pct <= 1 ? live.cpu_pct * 100 : live.cpu_pct) : (cpuV.length ? cpuV[cpuV.length - 1] : 0);
+  return `
+<div class="pagehead">
+  <div><h1>${esc(x.name || "vm-" + x.vmid)} <span class="mut2">#${x.vmid}</span></h1><p class="ph-sub">${esc(x.pve_member || "node " + x.node_id)} · ${x.cores || 0} vCPU · ${gb(x.memory_mb || 0)} RAM · ${x.disk_gb || 0} GB disk</p></div>
+  <a class="c-btn sec" href="#/servers">← Overzicht</a>
+</div>
+<div class="detail-grid">
+  <div class="card kpis">
+    <div class="kp"><span class="k-l">Status</span><span class="k-v">${pill(st)}</span></div>
+    <div class="kp"><span class="k-l">IP</span><span class="k-v mono">${esc(ip || "—")}</span></div>
+    <div class="kp"><span class="k-l">rDNS</span><span class="k-v mono">${esc(x.rdns || "—")}</span></div>
+    <div class="kp"><span class="k-l">Uptime</span><span class="k-v mono">${live && live.uptime_s ? Math.floor(live.uptime_s / 3600) + "u " + Math.floor((live.uptime_s % 3600) / 60) + "m" : "—"}</span></div>
+  </div>
+  <div class="card">
+    <h3>Live gebruik</h3>
+    ${bar(cpuPct, "CPU", cpuPct.toFixed(0) + "%")}
+    ${bar(memPct, "Geheugen", memUsed ? memUsed.toFixed(0) + " / " + (live.mem_total_mb || 0) + " MB" : (memPct ? memPct.toFixed(0) + "%" : "—"))}
+    ${live && live.net_in_mb != null ? bar(Math.min(100, (live.net_in_mb + live.net_out_mb) / 1024 / 10), "Netwerk (sessie)", (live.net_in_mb / 1024).toFixed(2) + " / " + (live.net_out_mb / 1024).toFixed(2) + " GB") : ""}
+    ${live ? "" : `<span class="mut">Live-metrics niet beschikbaar (node offline?) — grafieken gebruiken de 5-min-sync.</span>`}
+  </div>
+  ${S.length ? `
+  <div class="card chartcard"><h3>CPU — laatste ${S.length} sync-punten (5 min)</h3>${spark(cpuV, "c-cpu", 100)}</div>
+  <div class="card chartcard"><h3>Geheugen %</h3>${spark(memV, "c-mem", 100)}</div>
+  <div class="card chartcard"><h3>Netwerk in (bytes/s)</h3>${spark(rxB, "c-rx")}</div>
+  <div class="card chartcard"><h3>Netwerk uit (bytes/s)</h3>${spark(txB, "c-tx")}</div>` : `<div class="card"><b class="mut">Nog geen grafiekdata.</b><p class="hint">De auto-sync verzamelt elke 5 minuten metingen — kom over een half uurtje terug.</p></div>`}
+  <div class="card actions-card">
+    <h3>Acties</h3>
+    <div class="p-actions">
+      <button class="mini" data-act="start" title="Start"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 5v14l12-7z"/></svg> Start</button>
+      <button class="mini" data-act="shutdown" title="Shutdown"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.2 7.2a8 8 0 1 0 11.6 0"/></svg> Shutdown</button>
+      <button class="mini" data-act="reboot" title="Reboot"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 5v6h-6"/></svg> Reboot</button>
+      <button class="mini warnm" data-act="stop" title="Stop"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Stop</button>
+    </div>
+    ${ip ? `<button class="c-btn sec rdnsedit" data-id="${id}" data-ip="${esc(ip)}" data-rdns="${esc(x.rdns || "")}">rDNS instellen…</button>` : ""}
+  </div>
+</div>`;
 };
 
 views.licentie = async () => {
@@ -545,6 +662,11 @@ function bindServers() {
   $("#vps-sort").onchange = (e) => { vpsSort = e.target.value; applyVpsSort(); };
   $$("#view .srv-card").forEach((card) => {
     $$(".mini[data-act]", card).forEach((b) => b.onclick = () => act(card.dataset.id, b.dataset.act));
+    card.onclick = (e) => {
+      if (e.target.closest(".mini, .rdnsbtn, button")) return;
+      const id = card.dataset.open || card.dataset.id;
+      location.hash = "#/server?id=" + id;
+    };
   });
   $$("#view .rdnsbtn").forEach((b) => b.onclick = async () => {
     const cur = b.dataset.rdns || "";
@@ -684,6 +806,11 @@ function bindRoute(route) {
     });
   }
   if (route === "servers") bindServers();
+  if (route === "rdns") bindRdns();
+  if (route === "server") bindServerDetail();
+  if (route === "server") {
+    // server-route is geen view-key: handmatig renderen (views.server heeft params nodig)
+  }
   if (route === "licentie") {
     $("#f-lic").onsubmit = async (e) => {
       e.preventDefault();
@@ -700,6 +827,32 @@ function bindRoute(route) {
     const c = $("#b-cp");
     if (c) c.onclick = () => { navigator.clipboard.writeText(c.parentElement.textContent.replace("kopieer","")).then(() => toast("Gekopieerd!", "ok")).catch(() => {}); };
   }
+}
+
+function bindRdns() {
+  $$("#view .rdnsedit").forEach((b) => b.onclick = async () => {
+    const cur = b.dataset.rdns || "";
+    const h = prompt(`rDNS voor ${b.dataset.ip}\n(leeg = wissen → default hosted-by PTR):`, cur);
+    if (h === null) return;
+    try {
+      const r = await api("/api/servers/rdns", { method: "POST", body: JSON.stringify({ server_id: Number(b.dataset.id), hostname: h.trim() }) });
+      toast(`rDNS ${r.ip} → ${r.rdns}`, "ok");
+      render();
+    } catch (e) { toast(e.message, "bad"); }
+  });
+}
+function bindServerDetail() {
+  $$("#view .p-actions button").forEach((b) => b.onclick = () => act(new URLSearchParams(location.hash.split("?")[1] || "").get("id"), b.dataset.act));
+  $$("#view .rdnsedit").forEach((b) => b.onclick = async () => {
+    const cur = b.dataset.rdns || "";
+    const h = prompt(`rDNS voor ${b.dataset.ip}\n(leeg = wissen):`, cur);
+    if (h === null) return;
+    try {
+      const r = await api("/api/servers/rdns", { method: "POST", body: JSON.stringify({ server_id: Number(b.dataset.id), hostname: h.trim() }) });
+      toast(`rDNS ${r.ip} → ${r.rdns}`, "ok");
+      render();
+    } catch (e) { toast(e.message, "bad"); }
+  });
 }
 
 /* ---------- boot ---------- */

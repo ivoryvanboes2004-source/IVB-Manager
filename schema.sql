@@ -88,6 +88,33 @@ CREATE INDEX IF NOT EXISTS idx_servers_tenant ON servers(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_servers_node   ON servers(node_id);
 
 
+
+CREATE TABLE IF NOT EXISTS rdns_history (
+  id          BIGSERIAL PRIMARY KEY,
+  tenant_id   BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  server_id   BIGINT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+  ip          TEXT NOT NULL,
+  hostname    TEXT NOT NULL DEFAULT '',
+  action      TEXT NOT NULL DEFAULT 'set',
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_rdns_history_tenant ON rdns_history(tenant_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS server_metrics (
+  id           BIGSERIAL PRIMARY KEY,
+  tenant_id    BIGINT NOT NULL,
+  server_id    BIGINT NOT NULL,
+  vmid         INT NOT NULL DEFAULT 0,
+  cpu_pct      REAL NOT NULL DEFAULT 0,
+  mem_pct      REAL NOT NULL DEFAULT 0,
+  rx_bytes     BIGINT NOT NULL DEFAULT 0,
+  tx_bytes     BIGINT NOT NULL DEFAULT 0,
+  status       TEXT NOT NULL DEFAULT '',
+  collected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, server_id, collected_at)
+);
+CREATE INDEX IF NOT EXISTS idx_server_metrics_srv ON server_metrics(tenant_id, server_id, collected_at DESC);
+
 CREATE TABLE IF NOT EXISTS api_keys (
   id              BIGSERIAL PRIMARY KEY,
   tenant_id       BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,

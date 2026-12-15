@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -59,29 +60,44 @@ func NewServer(store *Store, publicHost, licURL string) *Server {
 }
 
 // startAutoSync: achtergrondticket dat elke 5 min alle Proxmox-nodes synced
-// (tags → IP's, status-refresh). Uit te zetten met NODELANE_AUTOSYNC=0.
+// (tags → IP's, status-refresh, vps-spiegeling). Uit te zetten met NODELANE_AUTOSYNC=0.
+// Draait één eerste pass vlak na opstarten en gebruikt expliciete tenant-ids:
+// de ticker heeft geen request-context (lastTenant=0 → "node niet gevonden").
 func (s *Server) startAutoSync() {
 	if os.Getenv("NODELANE_AUTOSYNC") == "0" {
 		return
 	}
+	syncAll := func() {
+		log.Printf("[autosync] pass start")
+		nodes, err := s.store.AllProxmoxNodes()
+		if err != nil {
+			log.Printf("[autosync] AllProxmoxNodes: %v", err)
+			return
+		}
+		log.Printf("[autosync] %d nodes", len(nodes))
+		for _, n := range nodes {
+			res, err := s.NodeSync(n.TenantID, n.ID)
+			if err != nil {
+				log.Printf("[autosync] node %d (tenant %d): %v", n.ID, n.TenantID, err)
+			} else {
+				log.Printf("[autosync] node %d (tenant %d): %+v", n.ID, n.TenantID, res)
+			}
+		}
+		log.Printf("[autosync] pass done")
+	}
+	go syncAll()
 	go func() {
 		t := time.NewTicker(5 * time.Minute)
 		defer t.Stop()
 		for range t.C {
-			nodes, err := s.store.AllProxmoxNodes()
-			if err != nil {
-				continue
-			}
-			for _, n := range nodes {
-				_, _ = s.NodeSync(n.ID)
-			}
+			syncAll()
 		}
 	}()
 }
 
 // AllProxmoxNodes: alle proxmox-nodes over alle tenants (voor de auto-sync-loop).
 func (s *Store) AllProxmoxNodes() ([]Node, error) {
-	rows, err := s.db.Query(`SELECT id, name, host, status, COALESCE(core_count,0), node_type, COALESCE(pve_version,''), last_sync, COALESCE(parent_server,'') FROM nodes WHERE node_type='proxmox' ORDER BY id`)
+	rows, err := s.db.Query(`SELECT id, tenant_id, name, host, status, COALESCE(core_count,0), node_type, COALESCE(pve_version,''), last_sync, COALESCE(parent_server,'') FROM nodes WHERE node_type='proxmox' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +105,7 @@ func (s *Store) AllProxmoxNodes() ([]Node, error) {
 	var out []Node
 	for rows.Next() {
 		var n Node
-		if err := rows.Scan(&n.ID, &n.Name, &n.Host, &n.Status, &n.CoreCount, &n.NodeType, &n.PveVersion, &n.LastSync, &n.ParentServer); err != nil {
+		if err := rows.Scan(&n.ID, &n.TenantID, &n.Name, &n.Host, &n.Status, &n.CoreCount, &n.NodeType, &n.PveVersion, &n.LastSync, &n.ParentServer); err != nil {
 			return nil, err
 		}
 		out = append(out, n)
@@ -119,6 +135,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/team/", s.handleTeamItem)
 	s.mux.HandleFunc("/api/servers/action", s.handleServerAction)
 	s.mux.HandleFunc("/api/servers/rdns", s.handleServerRdns)
+
+	// rdns-pagina (subnet-overzicht)
+	s.mux.HandleFunc("/api/rdns/overview", s.handleRdnsOverview)
+	s.mux.HandleFunc("/api/rdns/history", s.handleRdnsHistory)
+	s.mux.HandleFunc("/api/servers/live", s.handleServerLive)
+	s.mux.HandleFunc("/api/servers/samples", s.handleServerSamples)
 
 	// license client
 	s.mux.HandleFunc("/api/license/status", s.handleLicenseStatus)
@@ -608,7 +630,7 @@ func (s *Server) handleNodeSync(w http.ResponseWriter, r *http.Request) {
 	}
 	// run sync in this request tenant scope
 	lastTenant = uc.TenantID
-	res, err := s.NodeSync(in.NodeID)
+	res, err := s.NodeSync(uc.TenantID, in.NodeID)
 	if err != nil {
 		jsonErr(w, 502, err.Error())
 		return
@@ -714,6 +736,229 @@ func pdnsRequest(path, method string, body any) error {
 	return nil
 }
 
+// ServerLive: live metrics van één VM rechtstreeks via PVE.
+type ServerLive struct {
+	CPU       float64 `json:"cpu_pct"`
+	MemUsedMB float64 `json:"mem_used_mb"`
+	MemTotal  int64   `json:"mem_total_mb"`
+	DiskUsed  float64 `json:"disk_used_gb"`
+	DiskTotal int64   `json:"disk_total_gb"`
+	NetInMB   float64 `json:"net_in_mb"`
+	NetOutMB  float64 `json:"net_out_mb"`
+	UptimeS   int64   `json:"uptime_s"`
+	Status    string  `json:"status"`
+}
+
+// pveVmCurrent: PVE-status/current-response (velden zoals PVE stuurt).
+type pveVmCurrent struct {
+	Status   string  `json:"status"`
+	CPU      float64 `json:"cpu"`
+	Mem      int64   `json:"mem"`
+	MaxMem   int64   `json:"maxmem"`
+	Uptime   int64   `json:"uptime"`
+	NetIn    int64   `json:"netin"`
+	NetOut   int64   `json:"netout"`
+	MaxDisk  int64   `json:"maxdisk"`
+	Disk     int64   `json:"disk"`
+}
+
+// ServerMetricsLive: PVE-live-cijfers (qemu, lxc-fallback) voor één server.
+func (s *Server) ServerMetricsLive(tenantID, serverID int64) (ServerLive, error) {
+	var out ServerLive
+	sv, err := s.store.ServerOfTenant(tenantID, serverID)
+	if err != nil {
+		return out, errors.New("server niet gevonden")
+	}
+	name, host, tokenID, secret, err := s.store.NodeSecret(tenantID, sv.NodeID)
+	if err != nil {
+		return out, errors.New("node niet gevonden")
+	}
+	client := NewProxmoxClient(host, tokenID, secret)
+	client.Token = tokenID
+	client.Secret = secret
+	node := sv.PveMember
+	if node == "" {
+		node = name
+	}
+	var member string
+	if vms, err := client.ListVMs(""); err == nil {
+		for _, v := range vms {
+			if v.VMID == sv.VmID {
+				member = v.Node
+				break
+			}
+		}
+	}
+	if member != "" {
+		node = member
+	}
+	typ := "qemu"
+	data, err := client.do("GET", fmt.Sprintf("/nodes/%s/%s/%d/status/current", node, typ, sv.VmID), nil, false)
+	if err != nil || data == nil {
+		typ = "lxc"
+		data, err = client.do("GET", fmt.Sprintf("/nodes/%s/%s/%d/status/current", node, typ, sv.VmID), nil, false)
+		if err != nil || data == nil {
+			return out, fmt.Errorf("pve live status: %v", err)
+		}
+	}
+	var cur pveVmCurrent
+	if err := json.Unmarshal(data, &cur); err != nil {
+		return out, err
+	}
+	out.Status = cur.Status
+	out.CPU = cur.CPU * 100 // PVE geeft fractie (0..1)
+	if cur.MaxMem > 0 {
+		out.MemTotal = cur.MaxMem / (1024 * 1024)
+		out.MemUsedMB = float64(cur.Mem) / (1024 * 1024)
+	}
+	if cur.MaxDisk > 0 {
+		out.DiskTotal = cur.MaxDisk / (1024 * 1024 * 1024)
+		out.DiskUsed = float64(cur.Disk) / (1024 * 1024 * 1024)
+	}
+	out.NetInMB = float64(cur.NetIn) / (1024 * 1024)
+	out.NetOutMB = float64(cur.NetOut) / (1024 * 1024)
+	out.UptimeS = cur.Uptime
+	return out, nil
+}
+
+// handleRdnsOverview: alle rDNS-rijen (tenant) + gegroepeerde /24-zones + PowerDNS-status.
+func (s *Server) handleRdnsOverview(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	entries, err := s.store.RdnsOverview(uc.TenantID)
+	if err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	// PowerDNS-waarheid per rij (alleen rijen binnen de eigen zone)
+	ipMap := map[string]string{} // ip → ptr-content
+	zone := "83.23.89.in-addr.arpa."
+	var zoneRaw json.RawMessage
+	if err := s.pdnsGetRaw("/servers/localhost/zones/"+zone, &zoneRaw); err == nil {
+		var zf struct {
+			Rrsets []struct {
+				Name    string `json:"name"`
+				Type    string `json:"type"`
+				Records []struct {
+					Content  string `json:"content"`
+					Disabled bool   `json:"disabled"`
+				} `json:"records"`
+			} `json:"rrsets"`
+		}
+		if json.Unmarshal(zoneRaw, &zf) == nil {
+			for _, rr := range zf.Rrsets {
+				if rr.Type != "PTR" || len(rr.Records) == 0 {
+					continue
+				}
+				// 16.83.23.89.in-addr.arpa. → "89.23.83.16"
+				parts := strings.Split(strings.TrimSuffix(rr.Name, "."), ".")
+				if len(parts) == 7 { // nib.host.host.host.83+2+89.in-addr? 89.83.23 in-addr → 4 delen + in-addr + arpa
+					// name = "<last>.<z2>.<z1>.<z0>.in-addr.arpa." met zone 83.23.89.
+					if strings.HasSuffix(rr.Name, zone) {
+						oct := parts[0]
+						ipMap["89.23.83."+oct] = rr.Records[0].Content
+					}
+				}
+			}
+		}
+	}
+	for i := range entries {
+		e := &entries[i]
+		if pdnsPtr, ok := ipMap[e.IP]; ok {
+			e.InPowerDNS = true
+			if e.Rdns == "" && pdnsPtr != "hosted-by.ivb-netwerk.nl." {
+				e.Rdns = strings.TrimSuffix(pdnsPtr, ".")
+			}
+		}
+		// alleen rijen in de eigen /24
+		if !strings.HasSuffix(e.IP, ".89") && !strings.HasPrefix(e.IP, "89.23.83.") {
+			// andere ranges (publiek/privé) tonen we, maar zonder PowerDNS-claim
+			e.InPowerDNS = e.InPowerDNS
+		}
+	}
+	hist, _ := s.store.RdnsHistoryList(uc.TenantID, 25)
+	zones := map[string]int{}
+	for _, e := range entries {
+		p := strings.Split(e.IP, ".")
+		if len(p) == 4 {
+			zones[p[0]+"."+p[1]+"."+p[2]+".0/24"]++
+		}
+	}
+	zl := []map[string]any{}
+	for z, n := range zones {
+		zl = append(zl, map[string]any{"zone": z, "count": n})
+	}
+	jsonOK(w, map[string]any{"entries": entries, "zones": zl, "history": hist})
+}
+
+// pdnsGetRaw: GET rrsets van een zone via de tunnel.
+func (s *Server) pdnsGetRaw(path string, out *json.RawMessage) error {
+	req, err := http.NewRequest("GET", pdnsBase+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-API-Key", pdnsKey)
+	resp, err := httpCli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("powerdns: HTTP %d", resp.StatusCode)
+	}
+	*out = json.RawMessage(b)
+	return nil
+}
+
+// handleRdnsHistory: mutatie-log.
+func (s *Server) handleRdnsHistory(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	hist, err := s.store.RdnsHistoryList(uc.TenantID, 50)
+	if err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	jsonOK(w, map[string]any{"history": hist})
+}
+
+// handleServerLive: live PVE-metrics van één server.
+func (s *Server) handleServerLive(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	q := r.URL.Query()
+	id, _ := strconv.ParseInt(q.Get("server_id"), 10, 64)
+	live, err := s.ServerMetricsLive(uc.TenantID, id)
+	if err != nil {
+		jsonErr(w, 502, err.Error())
+		return
+	}
+	jsonOK(w, live)
+}
+
+// handleServerSamples: 5-min-metric-samples (auto-sync) van één server.
+func (s *Server) handleServerSamples(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	q := r.URL.Query()
+	id, _ := strconv.ParseInt(q.Get("server_id"), 10, 64)
+	smp, err := s.store.RdnsSamplesGet(uc.TenantID, id, 72)
+	if err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	jsonOK(w, map[string]any{"samples": smp})
+}
+
 // handleServerRdns: zet/wis PTR voor een server-IP (alleen eigen /24-zone) via PowerDNS.
 func (s *Server) handleServerRdns(w http.ResponseWriter, r *http.Request) {
 	uc := authRequired(s, w, r)
@@ -762,6 +1007,7 @@ func (s *Server) handleServerRdns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = s.store.ServerSetRdns(uc.TenantID, in.ServerID, "")
+		s.store.RdnsHistoryAdd(uc.TenantID, in.ServerID, ip, "", "wis")
 		jsonOK(w, map[string]any{"ok": true, "ip": ip, "rdns": "(default)"})
 		return
 	}
@@ -777,6 +1023,7 @@ func (s *Server) handleServerRdns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.store.ServerSetRdns(uc.TenantID, in.ServerID, hostname)
+	s.store.RdnsHistoryAdd(uc.TenantID, in.ServerID, ip, hostname, "zet")
 	jsonOK(w, map[string]any{"ok": true, "ip": ip, "rdns": hostname})
 }
 

@@ -831,3 +831,17 @@ footer.appfoot{color:var(--mut-2);font-size:12px;text-align:center;padding:20px 
 .gs-svgwrap{display:grid;place-items:center;background:var(--grad-acc)!important;color:#fff}
 .gs-svgwrap .gs-svg{color:#fff}
 .kv-ico{display:inline-flex;align-items:center;color:var(--acc);margin-right:7px;vertical-align:-3px}
+
+/* § 105 · VPS-TOOLBAR (zoek/filter/sort) */
+.vps-toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 16px}
+.vps-search{flex:1 1 260px;min-width:230px;display:flex;align-items:center;gap:9px;background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:11px;padding:9px 13px;color:var(--mut)}
+.vps-search input{flex:1;background:none;border:none;outline:none;color:var(--ink);font-size:13px;font-weight:500}
+.vps-search input::placeholder{color:var(--mut2)}
+.vps-count{font-size:11.5px;color:var(--mut2);white-space:nowrap}
+.vps-chips{display:flex;gap:6px;flex-wrap:wrap}
+.vps-chip{padding:7px 13px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--mut);font-size:12px;cursor:pointer;font-weight:600;transition:all .15s}
+.vps-chip:hover{color:var(--ink);border-color:var(--acc)}
+.vps-chip.on{background:var(--grad-acc);color:#fff;border-color:transparent}
+.vps-sel{background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:11px;color:var(--ink);padding:9px 11px;font-size:12.5px;cursor:pointer;outline:none}
+.srv-card.is-on{border-left:3px solid rgba(74,222,128,.55)}
+.srv-card:not(.is-on){border-left:3px solid rgba(148,163,184,.35)}

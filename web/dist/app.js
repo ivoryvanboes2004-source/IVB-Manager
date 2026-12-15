@@ -131,45 +131,93 @@ views.dashboard = async () => {
 </div>`;
 };
 
-views.servers = async () => {
-  const d = await api("/api/servers");
-  const s = d.servers || [];
-  const st = (x) => x.Status || x.status || "unknown";
-  const run = s.filter((x) => st(x) === "running").length;
-  const stop = s.filter((x) => st(x) === "stopped").length;
-  const memGB = (x) => x.MemoryMB || x.memory_mb || 0;
+let vpsQ="",vpsSt="all",vpsSort="default",totalVps=0;
 const netTag = (x) => {
   const t = String(x.tags || "").trim();
   if (!t) return "";
-  const m = t.match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/);
+  const m = String(x.tags || "").match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/);
   return m ? m[0] : "";
 };
+const SP_CPU='<svg class="sp-i" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1.5V4M15 1.5V4M9 20v2.5M15 20v2.5M1.5 9H4M1.5 15H4M20 9h2.5M20 15h2.5"/></svg>';
+const SP_RAM='<svg class="sp-i" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 7V4.5M11 7V4.5M15 7V4.5M19 7V4.5"/><path d="M7 13.5h.01M10.5 13.5h.01M14 13.5h.01"/></svg>';
+const SP_DISK='<svg class="sp-i" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01M10 16h.01"/></svg>';
+const SP_NET='<svg class="sp-i" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="13.5" width="6" height="6" rx="1.5"/><rect x="15.5" y="13.5" width="6" height="6" rx="1.5"/><path d="M5.5 13.5V9M18.5 13.5V9M8.5 8.5h7M5.5 9h3V6.5h7V9h3"/></svg>';
+function applyVpsSort(){
+  const g=$("#vps-grid"); if(!g) return;
+  const cards=[...g.querySelectorAll(".srv-card")];
+  const cmp={
+    name:(a,b)=>a.dataset.name.localeCompare(b.dataset.name),
+    name_desc:(a,b)=>b.dataset.name.localeCompare(a.dataset.name),
+    ip:(a,b)=>(a.dataset.ip||"~").localeCompare(b.dataset.ip||"~"),
+    cores:(a,b)=>(+b.dataset.cores)-(+a.dataset.cores)||a.dataset.name.localeCompare(b.dataset.name),
+    mem:(a,b)=>(+b.dataset.mem)-(+a.dataset.mem)||a.dataset.name.localeCompare(b.dataset.name),
+    disk:(a,b)=>(+b.dataset.disk)-(+a.dataset.disk)||a.dataset.name.localeCompare(b.dataset.name),
+  }[vpsSort];
+  if(!cmp) return;
+  cards.sort(cmp).forEach(c=>g.appendChild(c));
+}
+function applyVps(){
+  const g=$("#vps-grid"); if(!g) return;
+  let vis=0;
+  g.querySelectorAll(".srv-card").forEach((c)=>{
+    const okSt=(vpsSt==="all")||(vpsSt==="ip"?!!c.dataset.ip:c.dataset.st===vpsSt);
+    const okQ=!vpsQ||c.dataset.search.includes(vpsQ);
+    const show=okSt&&okQ; c.style.display=show?"":"none"; if(show) vis++;
+  });
+  const n=$("#vps-none"); if(n) n.style.display=vis?"none":"";
+  const cc=$("#vps-count"); if(cc) cc.textContent=`${vis} van ${totalVps}`;
+}
+views.servers = async () => {
+  const d = await api("/api/servers");
+  const s = d.servers || [];
+  totalVps = s.length;
+  const st = (x) => x.Status || x.status || "unknown";
+  const run = s.filter((x) => st(x) === "running").length;
+  const stop = s.filter((x) => st(x) === "stopped").length;
+  const wip = s.filter((x) => x.ip_address || netTag(x)).length;
+  const memGB = (x) => x.MemoryMB || x.memory_mb || 0;
   return `
 <div class="pagehead">
-  <div><h1>VPS</h1><p class="ph-sub">${s.length} virtuele servers · ${run} actief</p></div>
+  <div><h1>VPS</h1><p class="ph-sub">${s.length} virtuele servers · ${run} actief · ${wip} met IP</p></div>
   <button class="c-btn sec" id="b-sync"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 5v6h-6"/></svg> Sync nu</button>
 </div>
-<div class="statrow">
-  <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🖥️</span><span class="gs-lab">Totaal</span></div><b>${s.length}</b></div>
-  <div class="glass-stat okglow"><div class="gs-top"><span class="gs-ico">●</span><span class="gs-lab">Running</span></div><b>${run}</b></div>
-  <div class="glass-stat warnglow"><div class="gs-top"><span class="gs-ico">○</span><span class="gs-lab">Gestopt</span></div><b>${stop}</b></div>
+<div class="vps-toolbar">
+  <div class="vps-search"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="vps-q" type="text" placeholder="Zoek op naam, VMID, IP of node…" autocomplete="off"><span class="vps-count" id="vps-count">${s.length} van ${s.length}</span></div>
+  <div class="vps-chips">
+    <button class="vps-chip on" data-st="all">Alle ${s.length}</button>
+    <button class="vps-chip" data-st="running">Actief ${run}</button>
+    <button class="vps-chip" data-st="stopped">Gestopt ${stop}</button>
+    <button class="vps-chip" data-st="ip">Met IP ${wip}</button>
+  </div>
+  <select id="vps-sort" class="vps-sel">
+    <option value="default">Standaard (node/VMID)</option>
+    <option value="name">Naam A–Z</option>
+    <option value="name_desc">Naam Z–A</option>
+    <option value="cores">Meeste vCPU</option>
+    <option value="mem">Meeste RAM</option>
+    <option value="disk">Meeste disk</option>
+    <option value="ip">IP-adres</option>
+  </select>
 </div>
-<div class="srv-grid">
+<div class="srv-grid" id="vps-grid">
 ${s.map((x) => {
   const on = st(x) === "running";
+  const ip = x.ip_address || netTag(x);
+  const nm = (x.name || "vm-"+x.vmid);
+  const search = (nm+" "+x.vmid+" "+ip+" "+(x.pve_member||("node "+x.node_id))).toLowerCase();
   return `
-  <div class="srv-card${on ? " is-on" : ""}" data-id="${x.id}">
+  <div class="srv-card${on ? " is-on" : ""}" data-id="${x.id}" data-name="${esc(nm.toLowerCase())}" data-st="${esc(st(x))}" data-ip="${esc(ip)}" data-cores="${x.cores||0}" data-mem="${memGB(x)||0}" data-disk="${x.disk_gb||0}" data-search="${esc(search)}">
     <div class="srv-head">
       <span class="srv-dot.${on ? "on" : "off"}"></span>
       <div class="srv-name">${esc(x.name || "vm-" + x.vmid)}<span class="srv-node">${esc(x.pve_member || ("node " + x.node_id))} · VMID ${x.vmid}</span></div>
       ${pill(st(x))}
     </div>
     <div class="srv-specs">
-      <span class="sp"><svg class="sp-i" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1.5V4M15 1.5V4M9 20v2.5M15 20v2.5M1.5 9H4M1.5 15H4M20 9h2.5M20 15h2.5"/></svg>${x.cores || 0} vCPU</span>
-      <span class="sp"><svg class="sp-i" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 7V4.5M11 7V4.5M15 7V4.5M19 7V4.5"/><path d="M7 13.5h.01M10.5 13.5h.01M14 13.5h.01"/></svg>${memGB(x) ? (memGB(x) / 1024).toFixed(1) : "0"} GB</span>
-      <span class="sp"><svg class="sp-i" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01M10 16h.01"/></svg>${x.disk_gb || 0} GB</span>
+      <span class="sp">${SP_CPU}${x.cores || 0} vCPU</span>
+      <span class="sp">${SP_RAM}${memGB(x) ? (memGB(x) / 1024).toFixed(1) : "0"} GB</span>
+      <span class="sp">${SP_DISK}${x.disk_gb || 0} GB</span>
     </div>
-    <div class="srv-net"><svg class="sp-i" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="13.5" width="6" height="6" rx="1.5"/><rect x="15.5" y="13.5" width="6" height="6" rx="1.5"/><path d="M5.5 13.5V9M18.5 13.5V9M8.5 8.5h7M5.5 9h3V6.5h7V9h3"/></svg><span class="mono">${esc(x.ip_address || netTag(x))}</span>${x.ip_address || netTag(x) ? "" : `<span class="mut2">geen IP bekend</span>`}</div>
+    <div class="srv-net">${SP_NET}<span class="mono">${esc(ip)}</span>${ip ? "" : `<span class="mut2">geen IP bekend</span>`}</div>
     <div class="p-actions">
       <button class="mini" data-act="start" title="Start"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 5v14l12-7z"/></svg></button>
       <button class="mini" data-act="stop" title="Stop"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
@@ -177,8 +225,9 @@ ${s.map((x) => {
       <button class="mini warnm" data-act="shutdown" title="Shutdown"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.2 7.2a8 8 0 1 0 11.6 0"/></svg></button>
     </div>
   </div>`;
-}).join("") || `<div class="c-empty"><div class="__ico">🖥️</div><b>Nog geen servers</b><p class="hint">Koppel een Proxmox-node en klik op \u201csync nu\u201d.</p></div>`}
-</div>`;
+}).join("")}
+</div>
+<div id="vps-none" style="display:none" class="c-empty"><b>Geen servers gevonden</b><p class="hint">Pas je zoekopdracht of filter aan.</p></div>`;
 };
 
 views.nodes = async () => {
@@ -462,12 +511,15 @@ function bindReg() {
   };
 }
 function act(id, a) {
-  return api("/api/servers/action", { method: "POST", body: JSON.stringify({ server_id: id, action: a }) })
+  return api("/api/servers/action", { method: "POST", body: JSON.stringify({ server_id: Number(id), action: a }) })
     .then((r) => { toast(`${a} ok (vmid ${r.vmid})`, "ok"); render(); })
     .catch((e) => toast(e.message, "bad"));
 }
 function bindServers() {
   $("#b-sync").onclick = () => syncAll();
+  $("#vps-q").oninput = (e) => { vpsQ = e.target.value.toLowerCase(); applyVps(); };
+  $$("#view .vps-chip").forEach((c) => c.onclick = () => { vpsSt = c.dataset.st; $$("#view .vps-chip").forEach((x) => x.classList.toggle("on", x === c)); applyVps(); });
+  $("#vps-sort").onchange = (e) => { vpsSort = e.target.value; applyVpsSort(); };
   $$("#view .srv-card").forEach((card) => {
     $$(".mini", card).forEach((b) => b.onclick = () => act(card.dataset.id, b.dataset.act));
   });

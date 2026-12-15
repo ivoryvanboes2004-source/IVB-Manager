@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -226,10 +229,11 @@ func (s *Server) RunVpsWorker() {
 						}
 					case "password_reset":
 						s.store.VpsJobProgress(j.ID, 50, "wachtwoord-reset via PVE-agent…")
-						if err := s.ResetVpsPassword(j.TenantID, j.ServerID); err != nil {
-							s.store.VpsJobDone(j.ID, "failed", err.Error())
+						pw, perr := s.ResetVpsPassword(j.TenantID, j.ServerID)
+						if perr != nil {
+							s.store.VpsJobDone(j.ID, "failed", perr.Error())
 						} else {
-							s.store.VpsJobDone(j.ID, "done", "wachtwoord gereset (nieuwe credentials per e-mail/geheim)")
+							s.store.VpsJobDone(j.ID, "done", "root-wachtwoord: "+pw)
 						}
 					default:
 						s.store.VpsJobDone(j.ID, "failed", "onbekend job-type "+j.JobType)
@@ -351,27 +355,42 @@ func strField(m map[string]any, key, dflt string) string {
 	return dflt
 }
 
-// ResetVpsPassword: root-wachtwoord resetten via PVE (guest-agent exec); nieuwe credentials via geheim-kanaal.
-func (s *Server) ResetVpsPassword(tenantID, serverID int64) error {
+// ResetVpsPassword: root-wachtwoord resetten via PVE (guest-agent exec);
+// nieuwe credentials landen (één keer) in de job-message van de bijbehorende reset-job.
+func (s *Server) ResetVpsPassword(tenantID, serverID int64) (string, error) {
 	sv, err := s.store.ServerOfTenant(tenantID, serverID)
 	if err != nil {
-		return errors.New("server niet gevonden")
+		return "", errors.New("server niet gevonden")
 	}
 	nm, host, tokenID, secret, err := s.store.NodeSecret(tenantID, sv.NodeID)
 	if err != nil {
-		return errors.New("node niet gevonden")
+		return "", errors.New("node niet gevonden")
 	}
 	node := sv.PveMember
 	if node == "" {
 		node = nm
 	}
 	pve := NewProxmoxClient(host, tokenID, secret)
-	if _, err := pve.do("POST", fmt.Sprintf("/nodes/%s/qemu/%d/agent/exec", node, sv.VmID),
-		strings.NewReader(`{"command":["bash","-c","usermod -p $(openssl passwd -6 $(head -c18 /dev/urandom | base64)) root"]}`), false); err != nil {
-		return fmt.Errorf("qemu-agent: %w (guest-agent geïnstalleerd?)", err)
+	pw := randToken(14)
+	hash, err := execCommand(fmt.Sprintf("openssl passwd -6 %q", pw))
+	if err != nil {
+		return "", errors.New("hash genereren mislukt")
+	}
+	cmd := fmt.Sprintf("sudo usermod -p %q root 2>/dev/null || usermod -p %q root", hash, hash)
+	body, _ := json.Marshal(map[string]any{"command": []string{"bash", "-lc", cmd}})
+	if _, err := pve.do("POST", fmt.Sprintf("/nodes/%s/qemu/%d/agent/exec", node, sv.VmID), bytes.NewReader(body), false); err != nil {
+		return "", fmt.Errorf("qemu-agent: %w (guest-agent geïnstalleerd? Draait de VM?)", err)
 	}
 	// audit (zonder geheim)
 	_, _ = s.store.dbExec(`INSERT INTO portal_auditlog (tenant_id, actor, action, detail) VALUES ($1,'system','password_reset',$2)`,
-		tenantID, "wachtwoord gereset voor server "+strconv.FormatInt(serverID, 10))
-	return nil
+		tenantID, "root-wachtwoord gereset voor server "+strconv.FormatInt(serverID, 10))
+	return pw, nil
+}
+
+// execCommand: voert shell-commando lokaal uit en Geeft stdout.
+func execCommand(cmd string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "bash", "-c", cmd).Output()
+	return strings.TrimSpace(string(out)), err
 }

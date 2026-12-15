@@ -499,6 +499,7 @@ views.server = async () => {
         <option value="rocky-9">Rocky 9</option>
       </select>
       <button class="c-btn sec" id="b-reins" data-id="${id}">Herinstalleren</button>
+      <button class="c-btn sec" id="b-pwreset" data-id="${id}">Root-wachtwoord resetten</button>
     </div>
   </div>
 </div>`;
@@ -1009,6 +1010,15 @@ function bindServerDetail() {
     } catch (e) { toast(e.message, "bad"); }
   });
 
+  const pb = $("#b-pwreset");
+  if (pb) pb.onclick = async () => {
+    if (!confirm("Root-wachtwoord resetten via de guest-agent?")) return;
+    try {
+      const r = await api("/api/vps/job", { method: "POST", body: JSON.stringify({ server_id: Number(pb.dataset.id), job_type: "password_reset" }) });
+      toast(`Reset-job ${r.job_id} in de queue`, "ok");
+      render();
+    } catch (e) { toast(e.message, "bad"); }
+  };
   const rb = $("#b-reins");
   if (rb) rb.onclick = async () => {
     const sel = $("#sel-reins");

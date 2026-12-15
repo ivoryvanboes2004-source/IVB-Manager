@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +56,45 @@ func NewServer(store *Store, publicHost, licURL string) *Server {
 	}
 	s.routes()
 	return s
+}
+
+// startAutoSync: achtergrondticket dat elke 5 min alle Proxmox-nodes synced
+// (tags → IP's, status-refresh). Uit te zetten met NODELANE_AUTOSYNC=0.
+func (s *Server) startAutoSync() {
+	if os.Getenv("NODELANE_AUTOSYNC") == "0" {
+		return
+	}
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		for range t.C {
+			nodes, err := s.store.AllProxmoxNodes()
+			if err != nil {
+				continue
+			}
+			for _, n := range nodes {
+				_, _ = s.NodeSync(n.ID)
+			}
+		}
+	}()
+}
+
+// AllProxmoxNodes: alle proxmox-nodes over alle tenants (voor de auto-sync-loop).
+func (s *Store) AllProxmoxNodes() ([]Node, error) {
+	rows, err := s.db.Query(`SELECT id, name, host, status, COALESCE(core_count,0), node_type, COALESCE(pve_version,''), last_sync, COALESCE(parent_server,'') FROM nodes WHERE node_type='proxmox' ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Node
+	for rows.Next() {
+		var n Node
+		if err := rows.Scan(&n.ID, &n.Name, &n.Host, &n.Status, &n.CoreCount, &n.NodeType, &n.PveVersion, &n.LastSync, &n.ParentServer); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
 }
 
 func (s *Server) routes() {

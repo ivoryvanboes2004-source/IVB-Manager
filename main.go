@@ -80,6 +80,7 @@ func main() {
 				fmt.Println("licentie-activering mislukt (doorstart in grace):", err)
 			}
 		}
+		srv.startAutoSync()
 		fmt.Printf("IVB Manager panel op %s (v%s)\n", *addr, Version)
 		log.Fatal(srv.Start(*addr))
 	}

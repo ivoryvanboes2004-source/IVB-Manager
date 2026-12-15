@@ -111,7 +111,7 @@ views.dashboard = async () => {
   <div><h1>Dashboard</h1><p class="ph-sub">Live overzicht van je cluster</p></div>
 </div>
 <div class="statrow">
-  <div class="glass-stat okglow"><div class="gs-top"><span class="gs-ico">🖥️</span><span class="gs-lab">Servers actief</span></div><b>${t.running ?? 0}<span style="font-size:13px;color:var(--mut2);font-weight:600"> / ${t.servers ?? 0}</span></b></div>
+  <div class="glass-stat okglow"><div class="gs-top"><span class="gs-ico">🖥️</span><span class="gs-lab">VPS actief</span></div><b>${t.running ?? 0}<span style="font-size:13px;color:var(--mut2);font-weight:600"> / ${t.servers ?? 0}</span></b></div>
   <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🧠</span><span class="gs-lab">vCPU</span></div><b>${t.cores ?? 0}</b></div>
   <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🧩</span><span class="gs-lab">RAM</span></div><b>${t.memory_gb ?? 0}<span style="font-size:14px;color:var(--mut2);font-weight:600"> GB</span></b></div>
   <div class="glass-stat"><div class="gs-top"><span class="gs-ico">💾</span><span class="gs-lab">Disk</span></div><b>${t.disk_gb ?? 0}<span style="font-size:14px;color:var(--mut2);font-weight:600"> GB</span></b></div>
@@ -140,7 +140,7 @@ views.servers = async () => {
   const memGB = (x) => x.MemoryMB || x.memory_mb || 0;
   return `
 <div class="pagehead">
-  <div><h1>Servers</h1><p class="ph-sub">${s.length} machines · ${run} actief</p></div>
+  <div><h1>VPS</h1><p class="ph-sub">${s.length} virtuele servers · ${run} actief</p></div>
   <button class="c-btn sec" id="b-sync"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 5v6h-6"/></svg> Sync nu</button>
 </div>
 <div class="statrow">

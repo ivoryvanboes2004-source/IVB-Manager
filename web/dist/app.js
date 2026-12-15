@@ -111,15 +111,15 @@ views.dashboard = async () => {
   <div><h1>Dashboard</h1><p class="ph-sub">Live overzicht van je cluster</p></div>
 </div>
 <div class="statrow">
-  <div class="glass-stat okglow"><div class="gs-top"><span class="gs-ico">🖥️</span><span class="gs-lab">VPS actief</span></div><b>${t.running ?? 0}<span style="font-size:13px;color:var(--mut2);font-weight:600"> / ${t.servers ?? 0}</span></b></div>
-  <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🧠</span><span class="gs-lab">vCPU</span></div><b>${t.cores ?? 0}</b></div>
-  <div class="glass-stat"><div class="gs-top"><span class="gs-ico">🧩</span><span class="gs-lab">RAM</span></div><b>${t.memory_gb ?? 0}<span style="font-size:14px;color:var(--mut2);font-weight:600"> GB</span></b></div>
-  <div class="glass-stat"><div class="gs-top"><span class="gs-ico">💾</span><span class="gs-lab">Disk</span></div><b>${t.disk_gb ?? 0}<span style="font-size:14px;color:var(--mut2);font-weight:600"> GB</span></b></div>
+  <div class="glass-stat okglow"><div class="gs-top"><span class="gs-ico gs-svgwrap"><svg class="gs-svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></span><span class="gs-lab">VPS actief</span></div><b>${t.running ?? 0}<span style="font-size:13px;color:var(--mut2);font-weight:600"> / ${t.servers ?? 0}</span></b></div>
+  <div class="glass-stat"><div class="gs-top"><span class="gs-ico gs-svgwrap"><svg class="gs-svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1.5V4M15 1.5V4M9 20v2.5M15 20v2.5M1.5 9H4M1.5 15H4M20 9h2.5M20 15h2.5"/></svg></span><span class="gs-lab">vCPU</span></div><b>${t.cores ?? 0}</b></div>
+  <div class="glass-stat"><div class="gs-top"><span class="gs-ico gs-svgwrap"><svg class="gs-svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 7V4.5M11 7V4.5M15 7V4.5M19 7V4.5"/><path d="M7 13.5h.01M10.5 13.5h.01M14 13.5h.01"/></svg></span><span class="gs-lab">RAM</span></div><b>${t.memory_gb ?? 0}<span style="font-size:14px;color:var(--mut2);font-weight:600"> GB</span></b></div>
+  <div class="glass-stat"><div class="gs-top"><span class="gs-ico gs-svgwrap"><svg class="gs-svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg></span><span class="gs-lab">Disk</span></div><b>${t.disk_gb ?? 0}<span style="font-size:14px;color:var(--mut2);font-weight:600"> GB</span></b></div>
 </div>
 <div class="grid2 dash-grid">
   <div class="card">
     <h2>Node-status</h2>
-    <div class="kv-row"><span class="mut">Nodes online</span><b>${t.nodes_online ?? 0} / ${t.nodes ?? 0}</b></div>
+    <div class="kv-row"><span class="mut kv-ico"><svg class="gs-svg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="9" height="9" rx="2"/><rect x="11.5" y="11.5" width="9" height="9" rx="2"/><path d="M13.5 6.5H18M6.5 13.5V18"/></svg></span><span class="mut">Nodes online</span><b>${t.nodes_online ?? 0} / ${t.nodes ?? 0}</b></div>
     <div class="kv-row"><span class="mut">Klanten</span><b>${t.customers ?? 0}</b></div>
     <a class="c-btn sec sm" href="#/nodes" style="margin-top:10px">Nodes beheren →</a>
   </div>

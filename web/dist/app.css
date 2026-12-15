@@ -826,3 +826,8 @@ footer.appfoot{color:var(--mut-2);font-size:12px;text-align:center;padding:20px 
 .sp-i{flex:0 0 13px;color:var(--acc)}
 .srv-net{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--mut);padding:2px 1px}
 .srv-net .mono{color:var(--ink);font-weight:600;letter-spacing:.2px}
+
+/* § 104 · DASHBOARD SVG-ICONEN */
+.gs-svgwrap{display:grid;place-items:center;background:var(--grad-acc)!important;color:#fff}
+.gs-svgwrap .gs-svg{color:#fff}
+.kv-ico{display:inline-flex;align-items:center;color:var(--acc);margin-right:7px;vertical-align:-3px}

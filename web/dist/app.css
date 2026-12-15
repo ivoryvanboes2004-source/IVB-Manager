@@ -845,3 +845,8 @@ footer.appfoot{color:var(--mut-2);font-size:12px;text-align:center;padding:20px 
 .vps-sel{background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:11px;color:var(--ink);padding:9px 11px;font-size:12.5px;cursor:pointer;outline:none}
 .srv-card.is-on{border-left:3px solid rgba(74,222,128,.55)}
 .srv-card:not(.is-on){border-left:3px solid rgba(148,163,184,.35)}
+
+/* § 106 · rDNS-VISUEEL */
+.rdnsbtn{background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--mut);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:5px;border-radius:8px;margin-left:2px}
+.rdnsbtn:hover{color:var(--acc);border-color:var(--acc)}
+.rdnsv{font-size:11px;color:var(--mut2);margin-left:6px;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

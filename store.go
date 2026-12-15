@@ -238,6 +238,7 @@ type VmServer struct {
 	DiskGB     int64  `json:"disk_gb"`
 	IPAddress  string `json:"ip_address"`
 	Tags       string `json:"tags"`
+	Rdns       string `json:"rdns"`
 	AssignedTo int64  `json:"assigned_to"`
 }
 
@@ -271,7 +272,7 @@ func (s *Store) ServerList(tenantID int64, limit int) ([]VmServer, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	rows, err := s.db.Query(`SELECT id, node_id, COALESCE(pve_member,''), vmid, COALESCE(name,''), COALESCE(status,''), COALESCE(cores,0), COALESCE(memory_mb,0), COALESCE(disk_gb,0), COALESCE(ip_address,''), COALESCE(tags,''), COALESCE(assigned_to,0)
+	rows, err := s.db.Query(`SELECT id, node_id, COALESCE(pve_member,''), vmid, COALESCE(name,''), COALESCE(status,''), COALESCE(cores,0), COALESCE(memory_mb,0), COALESCE(disk_gb,0), COALESCE(ip_address,''), COALESCE(tags,''), COALESCE(rdns,''), COALESCE(assigned_to,0)
 		FROM servers WHERE tenant_id=$1 ORDER BY node_id, vmid LIMIT $2`, tenantID, limit)
 	if err != nil {
 		return nil, err
@@ -281,7 +282,7 @@ func (s *Store) ServerList(tenantID int64, limit int) ([]VmServer, error) {
 	for rows.Next() {
 		var sv VmServer
 		var nodeID int64
-		if err := rows.Scan(&sv.ID, &nodeID, &sv.PveMember, &sv.VmID, &sv.Name, &sv.Status, &sv.Cores, &sv.MemoryMB, &sv.DiskGB, &sv.IPAddress, &sv.Tags, &sv.AssignedTo); err != nil {
+		if err := rows.Scan(&sv.ID, &nodeID, &sv.PveMember, &sv.VmID, &sv.Name, &sv.Status, &sv.Cores, &sv.MemoryMB, &sv.DiskGB, &sv.IPAddress, &sv.Tags, &sv.Rdns, &sv.AssignedTo); err != nil {
 			return nil, err
 		}
 		sv.TenantID = tenantID
@@ -295,11 +296,24 @@ func (s *Store) ServerList(tenantID int64, limit int) ([]VmServer, error) {
 func (s *Store) ServerOfTenant(tenantID, serverID int64) (VmServer, error) {
 	var sv VmServer
 	var nodeID int64
-	err := s.db.QueryRow(`SELECT id, node_id, COALESCE(pve_member,''), vmid, COALESCE(name,''), COALESCE(status,'') FROM servers WHERE id=$1 AND tenant_id=$2`, serverID, tenantID).
-		Scan(&sv.ID, &nodeID, &sv.PveMember, &sv.VmID, &sv.Name, &sv.Status)
+	err := s.db.QueryRow(`SELECT id, node_id, COALESCE(pve_member,''), vmid, COALESCE(name,''), COALESCE(status,''), COALESCE(ip_address,''), COALESCE(tags,'') FROM servers WHERE id=$1 AND tenant_id=$2`, serverID, tenantID).
+		Scan(&sv.ID, &nodeID, &sv.PveMember, &sv.VmID, &sv.Name, &sv.Status, &sv.IPAddress, &sv.Tags)
 	sv.TenantID = tenantID
 	sv.NodeID = nodeID
 	return sv, err
+}
+
+// ServerSetRdns: rDNS-record voor een server (alleen binnen tenant).
+func (s *Store) ServerSetRdns(tenantID, serverID int64, hostname string) error {
+	res, err := s.db.Exec(`UPDATE servers SET rdns=$3 WHERE id=$1 AND tenant_id=$2`, serverID, tenantID, hostname)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return errors.New("server niet gevonden")
+	}
+	return nil
 }
 
 func (s *Store) ServerSetStatus(tenantID, serverID int64, status string) error {

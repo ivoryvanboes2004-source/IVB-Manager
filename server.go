@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -17,6 +18,8 @@ import (
 
 //go:embed web/dist/*
 var webFS embed.FS
+
+var httpCli = &http.Client{Timeout: 30 * time.Second}
 
 type Server struct {
 	store      *Store
@@ -75,6 +78,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/team", s.handleTeam)
 	s.mux.HandleFunc("/api/team/", s.handleTeamItem)
 	s.mux.HandleFunc("/api/servers/action", s.handleServerAction)
+	s.mux.HandleFunc("/api/servers/rdns", s.handleServerRdns)
 
 	// license client
 	s.mux.HandleFunc("/api/license/status", s.handleLicenseStatus)
@@ -585,6 +589,155 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOK(w, map[string]any{"servers": servers})
+}
+
+// ---------- rdns ----------
+
+// tagIP: haal het eerste IPv4-adres uit een PVE tags-veld ("\" 89.23.83.10\"").
+func tagIP(tags string) string {
+	for _, t := range strings.FieldsFunc(tags, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		q := strings.Trim(t, "\"")
+		p := strings.Split(q, ".")
+		if len(p) == 4 {
+			ok := true
+			for _, x := range p {
+				n := 0
+				if x == "" {
+					ok = false
+					break
+				}
+				for _, c := range x {
+					if c < '0' || c > '9' {
+						ok = false
+						break
+					}
+					n = n*10 + int(c-'0')
+				}
+				if n > 255 {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				return q
+			}
+		}
+	}
+	return ""
+}
+
+// rdnsName: IP → reverse-naam (4.3.2.1.in-addr.arpa.) — voor /24 zones op de
+// PowerDNS-master (89.23.83.19).
+func rdnsName(ip string) string {
+	p := strings.Split(strings.TrimSpace(ip), ".")
+	if len(p) != 4 {
+		return ""
+	}
+	return p[3] + "." + p[2] + "." + p[1] + "." + p[0] + ".in-addr.arpa."
+}
+
+func pdnsZone(ip string) string {
+	p := strings.Split(strings.TrimSpace(ip), ".")
+	if len(p) != 4 {
+		return ""
+	}
+	return p[2] + "." + p[1] + "." + p[0] + ".in-addr.arpa."
+}
+
+var pdnsBase = "http://127.0.0.1:18081/api/v1"
+var pdnsKey = "87f3e13fdb3ea9f9b82488c48c53eabadc4343c09ca65437f5a608c677bb3f55"
+
+func pdnsRequest(path, method string, body any) error {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, pdnsBase+path, rd)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-API-Key", pdnsKey)
+	resp, err := httpCli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("powerdns: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	io.Copy(io.Discard, resp.Body)
+	return nil
+}
+
+// handleServerRdns: zet/wis PTR voor een server-IP (alleen eigen /24-zone) via PowerDNS.
+func (s *Server) handleServerRdns(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	if r.Method != http.MethodPost || !s.csrfCheck(r) {
+		jsonErr(w, http.StatusBadRequest, "POST + CSRF vereist")
+		return
+	}
+	var in struct {
+		ServerID int64  `json:"server_id"`
+		Hostname string `json:"hostname"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	hostname := strings.ToLower(strings.TrimSpace(in.Hostname))
+	sv, err := s.store.ServerOfTenant(uc.TenantID, in.ServerID)
+	if err != nil {
+		jsonErr(w, http.StatusNotFound, "server niet gevonden")
+		return
+	}
+	ip := sv.IPAddress
+	if ip == "" {
+		ip = tagIP(sv.Tags)
+	}
+	if ip == "" {
+		jsonErr(w, http.StatusBadRequest, "server heeft geen IP — kan geen rDNS instellen")
+		return
+	}
+	zone := pdnsZone(ip)
+	if zone != "83.23.89.in-addr.arpa." {
+		jsonErr(w, http.StatusForbidden, "rDNS alleen voor eigen ranges (83.23.89.in-addr.arpa)")
+		return
+	}
+	name := rdnsName(ip)
+	if hostname == "" {
+		// leegmaken (default PTR 'hosted-by' vangt op)
+		err = pdnsRequest("/servers/localhost/zones/"+zone, "PATCH", map[string]any{
+			"rrsets": []map[string]any{{"name": name, "type": "PTR", "changetype": "REPLACE", "ttl": 3600, "records": []map[string]string{}}},
+		})
+		if err != nil {
+			jsonErr(w, 502, err.Error())
+			return
+		}
+		_ = s.store.ServerSetRdns(uc.TenantID, in.ServerID, "")
+		jsonOK(w, map[string]any{"ok": true, "ip": ip, "rdns": "(default)"})
+		return
+	}
+	if !validDomain(hostname) {
+		jsonErr(w, http.StatusBadRequest, "ongeldige hostname (bijv. iets.ivb-netwerk.nl)")
+		return
+	}
+	err = pdnsRequest("/servers/localhost/zones/"+zone, "PATCH", map[string]any{
+		"rrsets": []map[string]any{{"name": name, "type": "PTR", "changetype": "REPLACE", "ttl": 3600, "records": []map[string]any{{"content": strings.TrimSuffix(hostname, ".") + ".", "disabled": false}}}},
+	})
+	if err != nil {
+		jsonErr(w, 502, err.Error())
+		return
+	}
+	_ = s.store.ServerSetRdns(uc.TenantID, in.ServerID, hostname)
+	jsonOK(w, map[string]any{"ok": true, "ip": ip, "rdns": hostname})
 }
 
 func (s *Server) handleServerAction(w http.ResponseWriter, r *http.Request) {

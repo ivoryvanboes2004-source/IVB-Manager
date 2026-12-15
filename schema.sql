@@ -77,6 +77,8 @@ CREATE TABLE IF NOT EXISTS servers (
   memory_mb       INT DEFAULT 0,
   disk_gb         BIGINT DEFAULT 0,
   ip_address      TEXT,
+  tags            TEXT NOT NULL DEFAULT '',
+  rdns            TEXT NOT NULL DEFAULT '',
   assigned_to     BIGINT REFERENCES customers(id) ON DELETE SET NULL,
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),

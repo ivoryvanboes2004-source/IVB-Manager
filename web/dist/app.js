@@ -217,7 +217,7 @@ ${s.map((x) => {
       <span class="sp">${SP_RAM}${memGB(x) ? (memGB(x) / 1024).toFixed(1) : "0"} GB</span>
       <span class="sp">${SP_DISK}${x.disk_gb || 0} GB</span>
     </div>
-    <div class="srv-net">${SP_NET}<span class="mono">${esc(ip)}</span>${ip ? "" : `<span class="mut2">geen IP bekend</span>`}</div>
+    <div class="srv-net">${SP_NET}<span class="mono">${esc(ip)}</span>${ip ? `<button class="mini rdnsbtn" title="rDNS instellen" data-id="${x.id}" data-ip="${esc(ip)}" data-rdns="${esc(x.rdns || "")}"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2a10 10 0 0 1 10 10M12 22A10 10 0 0 1 2 12"/><path d="M12 6v6l4 2"/></svg></button>` : `<span class="mut2">geen IP bekend</span>`}${x.rdns ? `<span class="rdnsv" title="rDNS">${esc(x.rdns)}</span>` : ""}</div>
     <div class="p-actions">
       <button class="mini" data-act="start" title="Start"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 5v14l12-7z"/></svg></button>
       <button class="mini" data-act="stop" title="Stop"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
@@ -521,7 +521,14 @@ function bindServers() {
   $$("#view .vps-chip").forEach((c) => c.onclick = () => { vpsSt = c.dataset.st; $$("#view .vps-chip").forEach((x) => x.classList.toggle("on", x === c)); applyVps(); });
   $("#vps-sort").onchange = (e) => { vpsSort = e.target.value; applyVpsSort(); };
   $$("#view .srv-card").forEach((card) => {
-    $$(".mini", card).forEach((b) => b.onclick = () => act(card.dataset.id, b.dataset.act));
+    $$(".mini[data-act]", card).forEach((b) => b.onclick = () => act(card.dataset.id, b.dataset.act));
+  });
+  $$("#view .rdnsbtn").forEach((b) => b.onclick = async () => {
+    const cur = b.dataset.rdns || "";
+    const h = prompt(`rDNS voor ${b.dataset.ip}\n(leeg = standaard wissen, bijv. iets.ivb-netwerk.nl):`, cur);
+    if (h === null) return;
+    try { const r = await api("/api/servers/rdns", { method: "POST", body: JSON.stringify({ server_id: Number(b.dataset.id), hostname: h.trim() }) }); toast(`rDNS ${r.ip} → ${r.rdns}`, "ok"); render(); }
+    catch (e) { toast(e.message, "bad"); }
   });
   $$("#view tbody tr").forEach((tr) => {
     $$(".actions button", tr).forEach((b) => b.onclick = () => act(tr.dataset.id, b.dataset.act));

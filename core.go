@@ -225,7 +225,7 @@ func (c *ProxmoxClient) ListVMs(member string) ([]VmResource, error) {
 	if member != "" {
 		filtered := vms[:0]
 		for _, v := range vms {
-			if v.Node == member {
+			if strings.EqualFold(v.Node, member) {
 				filtered = append(filtered, v)
 			}
 		}

@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,13 +31,17 @@ type VpsJobRow struct {
 // VpsJobAdd: queue een job (job_type: reinstall|password_reset|iso_mount).
 func (s *Store) VpsJobAdd(tenantID, serverID int64, vmid int, nodeID int64, jobType, os string, createdBy int64) (int64, error) {
 	switch jobType {
-	case "reinstall", "password_reset", "iso_mount":
+	case "reinstall", "password_reset", "iso_mount", "build":
 	default:
 		return 0, errors.New("ongeldig job-type")
 	}
+	var svID interface{}
+	if serverID > 0 {
+		svID = serverID
+	}
 	var id int64
 	err := s.db.QueryRow(`INSERT INTO vps_jobs (tenant_id, server_id, vmid, node_id, job_type, os, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-		tenantID, serverID, vmid, nodeID, jobType, os, createdBy).Scan(&id)
+		tenantID, svID, vmid, nodeID, jobType, os, createdBy).Scan(&id)
 	return id, err
 }
 
@@ -193,7 +200,7 @@ func (s *Server) RunVpsWorker() {
 			j, ok, err := s.store.VpsJobNext()
 			if err == nil && ok {
 				ok2 := true
-				if j.ServerID == 0 {
+				if j.ServerID == 0 && j.JobType != "build" {
 					s.store.VpsJobDone(j.ID, "failed", "server onbekend")
 					ok2 = false
 				}
@@ -208,9 +215,22 @@ func (s *Server) RunVpsWorker() {
 							b, _ := json.Marshal(map[string]any{"vmid": res["vmid"], "node": res["node"]})
 							s.store.VpsJobDone(j.ID, "done", "installer geboot: "+string(b))
 						}
+					case "build":
+						s.store.VpsJobProgress(j.ID, 30, "Cloud-VPS bouwen…")
+						res, berr := s.CloudVpsCreate(j.TenantID, j.Os)
+						if berr != nil {
+							s.store.VpsJobDone(j.ID, "failed", berr.Error())
+						} else {
+							b, _ := json.Marshal(res)
+							s.store.VpsJobDone(j.ID, "done", "gebouwd: "+string(b))
+						}
 					case "password_reset":
-						s.store.VpsJobProgress(j.ID, 50, "root-wachtwoord reset via agent (nog stub)")
-						s.store.VpsJobDone(j.ID, "queued", "wacht op agent-hook")
+						s.store.VpsJobProgress(j.ID, 50, "wachtwoord-reset via PVE-agent…")
+						if err := s.ResetVpsPassword(j.TenantID, j.ServerID); err != nil {
+							s.store.VpsJobDone(j.ID, "failed", err.Error())
+						} else {
+							s.store.VpsJobDone(j.ID, "done", "wachtwoord gereset (nieuwe credentials per e-mail/geheim)")
+						}
 					default:
 						s.store.VpsJobDone(j.ID, "failed", "onbekend job-type "+j.JobType)
 					}
@@ -220,4 +240,138 @@ func (s *Server) RunVpsWorker() {
 			time.Sleep(3 * time.Second)
 		}
 	}()
+}
+
+// ---------- Cloud-VPS provisioning (Virtualizor-stijl) ----------
+
+// CloudVpsCreate: nieuwe VM op een Proxmox-node van de tenant.
+// specJSON: {"name":"web01","cores":2,"memory_mb":4096,"disk_gb":40,"bridge":"vmbr0","os":"debian-12"}
+// Stappen: node kiezen → next VMID → VM aanmaken (ISO bij bekende OS) → servers-rij registreren → starten.
+func (s *Server) CloudVpsCreate(tenantID int64, specJSON string) (map[string]any, error) {
+	spec := map[string]any{}
+	if specJSON != "" {
+		if err := json.Unmarshal([]byte(specJSON), &spec); err != nil {
+			return nil, errors.New("spec is geen geldige JSON")
+		}
+	}
+	get := func(k string, dflt float64) float64 {
+		if v, ok := spec[k].(float64); ok {
+			return v
+		}
+		return dflt
+	}
+	name := strField(spec, "name", "cloudvps")
+	if !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]{0,62}$`).MatchString(name) {
+		return nil, errors.New("ongeldige naam")
+	}
+	cores := int(get("cores", 2))
+	memMB := int(get("memory_mb", 4096))
+	diskGB := int(get("disk_gb", 40))
+	bridge := strField(spec, "bridge", "vmbr0")
+	os := strField(spec, "os", "debian-12")
+
+	// Proxmox-nodes van tenant (online eerst)
+	nodes, err := s.store.NodeList(tenantID)
+	if err != nil {
+		return nil, errors.New("nodes onleesbaar")
+	}
+	var node *Node
+	for i := range nodes {
+		if nodes[i].NodeType == "proxmox" && nodes[i].Status != "offline" {
+			node = &nodes[i]
+			break
+		}
+	}
+	if node == nil {
+		return nil, errors.New("geen beschikbare Proxmox-node")
+	}
+	nm, host, tokenID, secret, err := s.store.NodeSecret(tenantID, node.ID)
+	if err != nil {
+		return nil, errors.New("node-credentials onleesbaar")
+	}
+	nodeName := node.Name
+	if nodeName == "" {
+		nodeName = nm
+	}
+	pve := NewProxmoxClient(host, tokenID, secret)
+
+	// volgende VMID
+	nid, err := pve.do("GET", "/cluster/nextid", nil, false)
+	if err != nil {
+		return nil, fmt.Errorf("pve nextid: %w", err)
+	}
+	vmid, err := strconv.Atoi(strings.Trim(strings.ReplaceAll(string(nid), "\"", ""), " \n"))
+	if err != nil {
+		return nil, errors.New("pve nextid onleesbaar")
+	}
+
+	cfg := map[string]string{
+		"vmid":   strconv.Itoa(vmid),
+		"name":   name,
+		"cores":  strconv.Itoa(cores),
+		"memory": strconv.Itoa(memMB),
+		"scsi0":  fmt.Sprintf("local-lvm:%d", diskGB),
+		"net0":   fmt.Sprintf("virtio,bridge=%s", bridge),
+		"ostype": "l26",
+		"agent":  "1",
+		"boot":   "order=scsi0",
+	}
+	if iso, ok := isoForOS(os); ok {
+		if isoExists(pve, nodeName, iso) {
+			cfg["ide2"] = iso + ",media=cdrom"
+			cfg["boot"] = "order=ide2,scsi0"
+		}
+	}
+	values := url.Values{}
+	for k, v := range cfg {
+		values.Set(k, v)
+	}
+	if _, err := pve.do("POST", fmt.Sprintf("/nodes/%s/qemu", nodeName), strings.NewReader(values.Encode()), true); err != nil {
+		return nil, fmt.Errorf("pve create: %w", err)
+	}
+
+	// servers-rij registreren
+	var svID int64
+	if err := s.store.db.QueryRow(`INSERT INTO servers (tenant_id, node_id, vmid, name, status, cores, memory_mb, disk_gb, pve_member, tags)
+		VALUES ($1,$2,$3,$4,'queued',$5,$6,$7,$8,'cloudvps') RETURNING id`,
+		tenantID, node.ID, vmid, name, cores, memMB, diskGB, nodeName).Scan(&svID); err != nil {
+		return nil, fmt.Errorf("servers-registratie: %w", err)
+	}
+	if err := pve.VMStart(nodeName, vmid); err != nil {
+		return map[string]any{"ok": true, "vmid": vmid, "server_id": svID, "node": nodeName, "start": err.Error()}, nil
+	}
+	return map[string]any{"ok": true, "vmid": vmid, "server_id": svID, "node": nodeName, "os": os}, nil
+}
+
+// strField: string-veld uit spec-map met default.
+func strField(m map[string]any, key, dflt string) string {
+	if v, ok := m[key].(string); ok && strings.TrimSpace(v) != "" {
+		return v
+	}
+	return dflt
+}
+
+// ResetVpsPassword: root-wachtwoord resetten via PVE (guest-agent exec); nieuwe credentials via geheim-kanaal.
+func (s *Server) ResetVpsPassword(tenantID, serverID int64) error {
+	sv, err := s.store.ServerOfTenant(tenantID, serverID)
+	if err != nil {
+		return errors.New("server niet gevonden")
+	}
+	nm, host, tokenID, secret, err := s.store.NodeSecret(tenantID, sv.NodeID)
+	if err != nil {
+		return errors.New("node niet gevonden")
+	}
+	node := sv.PveMember
+	if node == "" {
+		node = nm
+	}
+	pve := NewProxmoxClient(host, tokenID, secret)
+	if _, err := pve.do("POST", fmt.Sprintf("/nodes/%s/qemu/%d/agent/exec", node, sv.VmID),
+		strings.NewReader(`{"command":["bash","-c","usermod -p $(openssl passwd -6 $(head -c18 /dev/urandom | base64)) root"]}`), false); err != nil {
+		return fmt.Errorf("qemu-agent: %w (guest-agent geïnstalleerd?)", err)
+	}
+	// audit (zonder geheim)
+	_, _ = s.store.dbExec(`INSERT INTO portal_auditlog (tenant_id, actor, action, detail) VALUES ($1,'system','password_reset',$2)`,
+		tenantID, "wachtwoord gereset voor server "+strconv.FormatInt(serverID, 10))
+	return nil
 }

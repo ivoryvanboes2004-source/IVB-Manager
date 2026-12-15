@@ -176,10 +176,46 @@ views.servers = async () => {
   const stop = s.filter((x) => st(x) === "stopped").length;
   const wip = s.filter((x) => x.ip_address || netTag(x)).length;
   const memGB = (x) => x.MemoryMB || x.memory_mb || 0;
+  let jobs = [];
+  try { jobs = (await api("/api/vps/jobs")).jobs || []; } catch {}
+  const jpill = (st) => `<span class="pill ${st === "done" ? "running" : st === "failed" ? "stopped" : "installing"}">${esc(st)}</span>`;
+  const jobsHtml = jobs.length ? `
+<div class="card" style="margin-top:16px">
+  <h2>Provisioning-jobs</h2>
+  ${jobs.map((j) => `<div class="kv-row"><span class="mono">#${j.id} ${esc(j.job_type)}${j.server_id ? ` · server ${j.server_id}` : ""}</span><span style="flex:1"><div style="height:5px;background:var(--mut);border-radius:3px;overflow:hidden"><div style="width:${j.progress||0}%;height:100%;background:var(--acc)"></div></div><span class="mut2" style="font-size:11px">${esc(j.message||"")}</span></span>${jpill(j.status)}</div>`).join("")}
+</div>` : "";
   return `
 <div class="pagehead">
   <div><h1>VPS</h1><p class="ph-sub">${s.length} virtuele servers · ${run} actief · ${wip} met IP</p></div>
-  <button class="c-btn sec" id="b-sync"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 5v6h-6"/></svg> Sync nu</button>
+  <div style="display:flex;gap:10px">
+    <button class="c-btn sec" id="b-newvps">+ Nieuwe cloud-VPS</button>
+    <button class="c-btn sec" id="b-sync"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 5v6h-6"/></svg> Sync nu</button>
+  </div>
+</div>
+<div id="vps-build-modal" style="display:none">
+  <div class="card" style="max-width:520px;margin:12px auto">
+    <h2>Nieuwe cloud-VPS</h2>
+    <label class="mut2" style="font-size:12px">Naam (hostname-label)</label>
+    <input id="bv-name" class="inp" placeholder="web01" style="width:100%;margin-bottom:8px">
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px">
+      <div><label class="mut2" style="font-size:12px">vCPU</label><input id="bv-cores" type="number" min="1" max="32" value="2" class="inp" style="width:100%"></div>
+      <div><label class="mut2" style="font-size:12px">RAM (MB)</label><input id="bv-mem" type="number" min="512" step="512" value="4096" class="inp" style="width:100%"></div>
+      <div><label class="mut2" style="font-size:12px">Disk (GB)</label><input id="bv-disk" type="number" min="5" value="40" class="inp" style="width:100%"></div>
+    </div>
+    <label class="mut2" style="font-size:12px">OS</label>
+    <select id="bv-os" class="inp" style="width:100%;margin-bottom:8px">
+      <option value="debian-12">Debian 12</option>
+      <option value="ubuntu-24.04">Ubuntu 24.04</option>
+      <option value="alpine-3.21">Alpine 3.21</option>
+      <option value="rocky-9">Rocky 9</option>
+    </select>
+    <label class="mut2" style="font-size:12px">Bridge</label>
+    <input id="bv-bridge" class="inp" value="vmbr0" style="width:100%;margin-bottom:12px">
+    <div style="display:flex;gap:10px">
+      <button class="c-btn sec" id="bv-go">Bouw &amp; start</button>
+      <button class="c-btn sec" id="bv-cancel">Annuleer</button>
+    </div>
+  </div>
 </div>
 <div class="vps-toolbar">
   <div class="vps-search"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="vps-q" type="text" placeholder="Zoek op naam, VMID, IP of node…" autocomplete="off"><span class="vps-count" id="vps-count">${s.length} van ${s.length}</span></div>
@@ -227,7 +263,8 @@ ${s.map((x) => {
   </div>`;
 }).join("")}
 </div>
-<div id="vps-none" style="display:none" class="c-empty"><b>Geen servers gevonden</b><p class="hint">Pas je zoekopdracht of filter aan.</p></div>`;
+<div id="vps-none" style="display:none" class="c-empty"><b>Geen servers gevonden</b><p class="hint">Pas je zoekopdracht of filter aan.</p></div>
+${jobsHtml}`;
 };
 
 views.rdns = async () => {
@@ -731,6 +768,29 @@ function act(id, a) {
 }
 function bindServers() {
   $("#b-sync").onclick = () => syncAll();
+  const bm = $("#vps-build-modal");
+  if (bm) {
+    $("#b-newvps").onclick = () => { bm.style.display = bm.style.display === "none" ? "block" : "none"; };
+    $("#bv-cancel").onclick = () => { bm.style.display = "none"; };
+    $("#bv-go").onclick = async () => {
+      const payload = {
+        job_type: "build",
+        name: $("#bv-name").value.trim(),
+        cores: Number($("#bv-cores").value || 2),
+        memory_mb: Number($("#bv-mem").value || 4096),
+        disk_gb: Number($("#bv-disk").value || 40),
+        os: $("#bv-os").value,
+        bridge: $("#bv-bridge").value.trim() || "vmbr0",
+      };
+      if (!payload.name) { toast("Naam vereist", "bad"); return; }
+      try {
+        const r = await api("/api/vps/job", { method: "POST", body: JSON.stringify(payload) });
+        toast(`Build-job ${r.job_id} in de queue — de worker bouwt de VM`, "ok");
+        bm.style.display = "none";
+        render();
+      } catch (e) { toast(e.message, "bad"); }
+    };
+  }
   $("#vps-q").oninput = (e) => { vpsQ = e.target.value.toLowerCase(); applyVps(); };
   $$("#view .vps-chip").forEach((c) => c.onclick = () => { vpsSt = c.dataset.st; $$("#view .vps-chip").forEach((x) => x.classList.toggle("on", x === c)); applyVps(); });
   $("#vps-sort").onchange = (e) => { vpsSort = e.target.value; applyVpsSort(); };

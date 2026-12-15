@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -288,9 +289,35 @@ func (s *Server) handleVpsJob(w http.ResponseWriter, r *http.Request) {
 		ServerID int64  `json:"server_id"`
 		JobType  string `json:"job_type"`
 		Os       string `json:"os"`
+		Name     string `json:"name"`
+		Cores    int    `json:"cores"`
+		MemoryMB int    `json:"memory_mb"`
+		DiskGB   int    `json:"disk_gb"`
+		Bridge   string `json:"bridge"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	if in.JobType == "" {
+		in.JobType = "reinstall"
+	}
+	spec := in.Os
+	if in.JobType == "build" {
+		// build: server_id is 0 (nieuwe VM); spec = JSON met resources
+		smp := map[string]any{"name": in.Name, "cores": in.Cores, "memory_mb": in.MemoryMB, "disk_gb": in.DiskGB, "bridge": in.Bridge, "os": in.Os}
+		b, _ := json.Marshal(smp)
+		spec = string(b)
+		if in.Name == "" {
+			jsonErr(w, http.StatusBadRequest, "naam vereist voor build")
+			return
+		}
+		id0, err := s.store.VpsJobAdd(uc.TenantID, 0, 0, 0, "build", spec, uc.UserID)
+		if err != nil {
+			jsonErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		jsonOK(w, map[string]any{"ok": true, "job_id": id0, "status": "queued"})
 		return
 	}
 	sv, err := s.store.ServerOfTenant(uc.TenantID, in.ServerID)
@@ -298,7 +325,11 @@ func (s *Server) handleVpsJob(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusNotFound, "server niet gevonden")
 		return
 	}
-	id, err := s.store.VpsJobAdd(uc.TenantID, sv.ID, sv.VmID, sv.NodeID, in.JobType, in.Os, uc.UserID)
+	if spec == "" && in.JobType == "reinstall" {
+		jsonErr(w, http.StatusBadRequest, "os vereist voor reinstall")
+		return
+	}
+	id, err := s.store.VpsJobAdd(uc.TenantID, sv.ID, sv.VmID, sv.NodeID, in.JobType, spec, uc.UserID)
 	if err != nil {
 		jsonErr(w, http.StatusBadRequest, err.Error())
 		return

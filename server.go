@@ -211,7 +211,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	uid, err := s.store.CreateUser(tenantID, in.Email, hash, "owner")
 	if err != nil {
-		jsonErr(w, err2code(err), err.Error())
+		if strings.Contains(err.Error(), "users_email_lower_uidx") || strings.Contains(err.Error(), "23505") {
+			jsonErr(w, http.StatusConflict, "dit e-mailadres is al in gebruik — log in")
+			return
+		}
+		jsonErr(w, 500, "gebruiker fout")
 		return
 	}
 	token, err := s.store.SessionCreate(uid, tenantID, "owner", 14*24*time.Hour)

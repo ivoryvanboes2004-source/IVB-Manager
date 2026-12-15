@@ -180,12 +180,45 @@ views.servers = async () => {
   let plans = [];
   try { jobs = (await api("/api/vps/jobs")).jobs || []; } catch {}
   try { plans = (await api("/api/vps/plans")).plans || []; } catch {}
+  let accs = [];
+  try { accs = (await api("/api/cloud/accounts")).accounts || []; } catch {}
+  window.__cloudaccs = accs;
   const jpill = (st) => `<span class="pill ${st === "done" ? "running" : st === "failed" ? "stopped" : "installing"}">${esc(st)}</span>`;
   const jobsHtml = jobs.length ? `
 <div class="card" style="margin-top:16px">
   <h2>Provisioning-jobs</h2>
   ${jobs.map((j) => `<div class="kv-row"><span class="mono">#${j.id} ${esc(j.job_type)}${j.server_id ? ` · server ${j.server_id}` : ""}</span><span style="flex:1"><div style="height:5px;background:var(--mut);border-radius:3px;overflow:hidden"><div style="width:${j.progress||0}%;height:100%;background:var(--acc)"></div></div><span class="mut2" style="font-size:11px">${esc(j.message||"")}</span></span>${jpill(j.status)}</div>`).join("")}
 </div>` : "";
+
+  const cloudHtml = `
+<div class="card" style="margin-top:16px">
+  <h2>Cloud-accounts</h2>
+  <p class="hint">Virtualizor-stijl: geeft een klant limieten (vCPU, RAM, disk, IP's). De klant maakt binnen die limieten zelf VPS'en aan en verdeelt zijn resources.</p>
+  ${accs.length ? accs.map((a) => {
+    const p = (v, m) => Math.min(100, m > 0 ? Math.round(v / m * 100) : 0);
+    const bar = (v, m, lab) => `<div class="cloudbar"><span class="mut2" style="font-size:11px;width:52px">${lab}</span><div style="flex:1;height:6px;background:var(--mut);border-radius:3px;overflow:hidden"><div style="width:${p(v,m)}%;height:100%;background:${p(v,m) >= 100 ? "var(--warn)" : "var(--acc)"}"></div></div><span class="mono" style="font-size:11px;width:120px;text-align:right">${v} / ${m}${lab === "RAM" ? " MB" : lab === "Disk" ? " GB" : ""}</span></div>`;
+    return `<div class="cloudacc" data-acc="${a.id}">
+      <div class="kv-row"><span><b>${esc(a.customer_name)}</b> <span class="mut2" style="font-size:12px">· ${a.vm_count} VPS · ${esc(a.note || "")}</span></span>
+        <span style="display:flex;gap:6px">
+          <button class="mini" data-accedit="${a.id}">✎ Limieten</button>
+          <button class="mini warnm" data-accdel="${a.id}">✕</button>
+        </span></div>
+      ${bar(a.used_cores, a.max_cores, "CPU")}
+      ${bar(a.used_mem_mb, a.max_mem_mb, "RAM")}
+      ${bar(a.used_disk_gb, a.max_disk_gb, "Disk")}
+      ${bar(a.used_ips, a.max_ips, "IP's")}
+    </div>`;
+  }).join("") : `<p class="hint">Nog geen cloud-accounts.</p>`}
+  <div style="display:grid;grid-template-columns:1.4fr 70px 90px 80px 70px 1fr auto;gap:6px;margin-top:10px;align-items:center">
+    <select id="ca-cust" class="inp">${(await api("/api/admin/customers").catch(() => ({ customers: [] }))).customers.map((c) => `<option value="${c.id}">${esc(c.name || c.email)}</option>`).join("")}</select>
+    <input id="ca-cores" class="inp" type="number" min="1" placeholder="vCPU">
+    <input id="ca-mem" class="inp" type="number" min="512" placeholder="RAM MB">
+    <input id="ca-disk" class="inp" type="number" min="10" placeholder="Disk GB">
+    <input id="ca-ips" class="inp" type="number" min="0" placeholder="IP's">
+    <input id="ca-note" class="inp" placeholder="Notitie (optioneel)">
+    <button class="c-btn sec" id="ca-add">+ Account</button>
+  </div>
+</div>`;
 
   const plansHtml = `
 <div class="card" style="margin-top:16px">
@@ -211,6 +244,11 @@ views.servers = async () => {
 <div id="vps-build-modal" style="display:none">
   <div class="card" style="max-width:520px;margin:12px auto">
     <h2>Nieuwe cloud-VPS</h2>
+    <label class="mut2" style="font-size:12px">Cloud-account (klant)</label>
+    <select id="bv-acc" class="inp" style="width:100%;margin-bottom:8px">
+      <option value="">— geen (admin-direct, buiten limiet) —</option>
+      ${(window.__cloudaccs || []).map((a) => `<option value="${a.id}" data-free="${a.max_cores - a.used_cores}/${a.max_mem_mb - a.used_mem_mb}/${a.max_disk_gb - a.used_disk_gb}">${esc(a.customer_name)} — vrij: ${a.max_cores - a.used_cores} vCPU · ${a.max_mem_mb - a.used_mem_mb} MB · ${a.max_disk_gb - a.used_disk_gb} GB · ${a.max_ips - a.used_ips} IP's</option>`).join("")}
+    </select>
     <label class="mut2" style="font-size:12px">Pakket</label>
     <select id="bv-plan" class="inp" style="width:100%;margin-bottom:8px">
       <option value="">— custom (handmatig) —</option>
@@ -286,6 +324,7 @@ ${s.map((x) => {
 </div>
 <div id="vps-none" style="display:none" class="c-empty"><b>Geen servers gevonden</b><p class="hint">Pas je zoekopdracht of filter aan.</p></div>
 ${jobsHtml}
+${cloudHtml}
 ${plansHtml}`;
 };
 
@@ -650,6 +689,40 @@ views.instellingen = async () => {
 };
 
 
+views.tickets = async () => {
+  let list = [];
+  try { list = (await api("/api/tickets")).tickets || []; } catch {}
+  let custs = [];
+  try { custs = (await api("/api/admin/customers")).customers || []; } catch {}
+  const tpill = (st) => `<span class="pill ${st === "closed" ? "stopped" : st === "answered" ? "running" : "installing"}">${esc(st)}</span>`;
+  const prio = (p) => p === "high" ? ` <span class="pill stopped">hoog</span>` : p === "low" ? ` <span class="mut2" style="font-size:12px">laag</span>` : "";
+  const rows = list.map((t) => `
+    <tr data-tid="${t.id}">
+      <td class="tdname">#${t.id} ${esc(t.subject)}${prio(t.priority)}<span class="mut">${t.created_by === "admin" ? "door jou naar " + esc(t.cust_name || "?") : esc(t.cust_name || "?")}</span></td>
+      <td>${esc(t.cust_email || "")}</td>
+      <td>${tpill(t.status)}</td>
+      <td class="mut2">${esc(t.updated)} · ${t.replies} bericht${t.replies === 1 ? "" : "en"}</td>
+      <td class="actions"><button class="mini" data-topen="${t.id}">Open</button></td>
+    </tr>`).join("");
+  return `
+<div class="pagehead"><div><h1>Tickets</h1><p class="ph-sub">${list.filter((t) => t.status === "open" || t.status === "customer_reply").length} wachten op jou · ${list.length} totaal</p></div></div>
+<div class="card">
+  <h2 style="margin:0 0 8px">✉️ Nieuw ticket naar klant</h2>
+  <div style="display:grid;grid-template-columns:1.2fr 1fr 130px auto;gap:6px">
+    <select id="tk-cust" class="inp">${custs.map((c) => `<option value="${c.id}">${esc(c.name || c.email)}</option>`).join("")}</select>
+    <input id="tk-subject" class="inp" placeholder="Onderwerp">
+    <select id="tk-prio" class="inp"><option value="normal">Normaal</option><option value="high">Hoog</option><option value="low">Laag</option></select>
+    <button class="c-btn sec" id="tk-new">+ Ticket</button>
+  </div>
+  <textarea id="tk-body" class="inp" rows="2" placeholder="Eerste bericht (optioneel)…" style="margin-top:6px"></textarea>
+</div>
+<div class="card" style="margin-top:14px">
+  <h2>Alle tickets</h2>
+  ${list.length ? `<table class="c-table"><thead><tr><th>Ticket</th><th>Klant</th><th>Status</th><th>Laatste activiteit</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<p class="hint">Nog geen tickets.</p>`}
+  <div id="tk-detail" style="display:none;margin-top:12px"></div>
+</div>`;
+};
+
 views.klanten = async () => {
   const d = await api("/api/admin/customers").catch(() => ({ customers: [] }));
   const vps = await api("/api/servers").catch(() => ({ servers: [] }));
@@ -705,8 +778,9 @@ views.klanten = async () => {
 
 views.portal = async () => {
   let sess = null;
-  try { sess = await api("/api/portal/me"); } catch (e) { sess = null; }
-  if (!sess || !sess.customer_id) {
+  try { sess = await api("/api/portal/me"); if (sess && sess.csrf) csrf = sess.csrf; } catch (e) { sess = null; }
+  sess = (sess && sess.customer) ? sess : null;
+  if (!sess) {
     return `
 <div class="auth">
   <div class="auth-form">
@@ -726,6 +800,28 @@ views.portal = async () => {
   }
   const d = await api("/api/portal/overview").catch((e) => ({ error: e.message }));
   if (d.error) return `<div class="card"><b class="mut">Fout:</b> ${esc(d.error)}</div>`;
+  let tickets = [];
+  try { tickets = (await api("/api/portal/tickets")).tickets || []; } catch {}
+  const tpill = (st) => `<span class="pill ${st === "closed" ? "stopped" : st === "answered" ? "running" : "installing"}">${esc(st)}</span>`;
+  const ticketsHtml = `
+<div class="card" style="margin-top:16px">
+  <h2>🎫 Support-tickets</h2>
+  ${tickets.length ? tickets.map((t) => `
+    <div class="kv-row" data-pticket="${t.id}" style="cursor:pointer">
+      <span><b>#${t.id} ${esc(t.subject)}</b>${t.created_by === "admin" ? ` <span class="mut2" style="font-size:12px">(van je hoster)</span>` : ""}</span>
+      <span style="display:flex;gap:8px;align-items:center"><span class="mut2" style="font-size:12px">${esc(t.updated)} · ${t.replies} bericht${t.replies === 1 ? "" : "en"}</span>${tpill(t.status)}</span>
+    </div>`).join("") : `<p class="hint">Nog geen tickets.</p>`}
+  <div id="pt-detail" style="display:none;margin-top:10px"></div>
+  <h3 style="margin-top:14px">Nieuw ticket</h3>
+  <div style="display:grid;gap:6px">
+    <input id="pt-subject" class="inp" placeholder="Onderwerp">
+    <textarea id="pt-body" class="inp" rows="3" placeholder="Beschrijf je vraag of probleem…"></textarea>
+    <div style="display:flex;gap:8px;align-items:center">
+      <select id="pt-prio" class="inp" style="width:auto"><option value="low">Lage prioriteit</option><option value="normal" selected>Normaal</option><option value="high">Hoog</option></select>
+      <button class="c-btn sec" id="pt-new">Ticket openen</button>
+    </div>
+  </div>
+</div>`;
   const cards = (d.vps || d.servers || []).map((v) => `
     <div class="card" data-pvps="${v.id}">
       <div class="row" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
@@ -745,9 +841,10 @@ views.portal = async () => {
       </div>
     </div>`).join("");
   return `
-<div class="pagehead"><div><h1>Mijn servers</h1><p class="ph-sub">Welkom ${esc(sess.email || sess.name || "")}</p></div>
+<div class="pagehead"><div><h1>Mijn servers</h1><p class="ph-sub">Welkom ${esc((sess.customer && sess.customer.email) || sess.email || "")}</p></div>
 <button class="sec" id="b-pout">Uitloggen</button></div>
-${cards || `<div class="empty">Nog geen servers toegewezen — je hoster koppelt ze voor je.</div>`}`;
+${cards || `<div class="empty">Nog geen servers toegewezen — je hoster koppelt ze voor je.</div>`}
+${ticketsHtml}`;
 };
 
 /* ---------- router ---------- */
@@ -843,10 +940,24 @@ function bindServers() {
         bridge: $("#bv-bridge").value.trim() || "vmbr0",
       };
       if (!payload.name) { toast("Naam vereist", "bad"); return; }
+      const accSel = $("#bv-acc");
+      const accID = accSel && accSel.value ? Number(accSel.value) : 0;
       try {
-        const r = await api("/api/vps/job", { method: "POST", body: JSON.stringify(payload) });
-        toast(`Build-job ${r.job_id} in de queue — de worker bouwt de VM`, "ok");
+        if (accID) {
+          const r = await api("/api/cloud/vm", { method: "POST", body: JSON.stringify({ account_id: accID, name: payload.name, cores: payload.cores, memory_mb: payload.memory_mb, disk_gb: payload.disk_gb, os: payload.os, with_ip: true }) });
+          toast(`Cloud-VPS ${payload.name} aangevraagd voor klant — job ${r.job_id} in de queue`, "ok");
+        } else {
+          const r = await api("/api/vps/job", { method: "POST", body: JSON.stringify(payload) });
+          toast(`Build-job ${r.job_id} in de queue — de worker bouwt de VM`, "ok");
+        }
         bm.style.display = "none";
+        render();
+      } catch (e) { toast(e.message, "bad"); }
+    };
+    $("#ca-add").onclick = async () => {
+      try {
+        const r = await api("/api/cloud/accounts", { method: "POST", body: JSON.stringify({ action: "add", customer_id: Number($("#ca-cust").value || 0), max_cores: Number($("#ca-cores").value || 0), max_mem_mb: Number($("#ca-mem").value || 0), max_disk_gb: Number($("#ca-disk").value || 0), max_ips: Number($("#ca-ips").value || 0), note: $("#ca-note").value.trim() }) });
+        toast(`Cloud-account aangemaakt (id ${r.id})`, "ok");
         render();
       } catch (e) { toast(e.message, "bad"); }
     };
@@ -854,6 +965,26 @@ function bindServers() {
   $("#vps-q").oninput = (e) => { vpsQ = e.target.value.toLowerCase(); applyVps(); };
   $$("#view .vps-chip").forEach((c) => c.onclick = () => { vpsSt = c.dataset.st; $$("#view .vps-chip").forEach((x) => x.classList.toggle("on", x === c)); applyVps(); });
   $("#vps-sort").onchange = (e) => { vpsSort = e.target.value; applyVpsSort(); };
+  $$("#view [data-accdel]").forEach((b) => b.onclick = async () => {
+    if (!confirm("Cloud-account verwijderen? VPS'en blijven bestaan.")) return;
+    try { await api("/api/cloud/accounts", { method: "POST", body: JSON.stringify({ action: "delete", id: Number(b.dataset.accdel) }) }); toast("Cloud-account verwijderd", "ok"); render(); }
+    catch (e) { toast(e.message, "bad"); }
+  });
+  $$("#view [data-accedit]").forEach((b) => b.onclick = async () => {
+    const id = Number(b.dataset.accedit);
+    const a = (window.__cloudaccs || []).find((x) => x.id === id);
+    if (!a) return;
+    const cores = Number(prompt(`Max vCPU (nu ${a.max_cores}, gebruikt ${a.used_cores}):`, a.max_cores) || 0);
+    if (!cores) return;
+    const mem = Number(prompt(`Max RAM MB (nu ${a.max_mem_mb}):`, a.max_mem_mb) || 0);
+    if (!mem) return;
+    const disk = Number(prompt(`Max disk GB (nu ${a.max_disk_gb}):`, a.max_disk_gb) || 0);
+    if (!disk) return;
+    const ips = Number(prompt(`Max IP's (nu ${a.max_ips}):`, a.max_ips) || 0);
+    if (ips === null || Number.isNaN(ips)) return;
+    try { await api("/api/cloud/accounts", { method: "POST", body: JSON.stringify({ action: "update", id, max_cores: cores, max_mem_mb: mem, max_disk_gb: disk, max_ips: ips }) }); toast("Limieten bijgewerkt", "ok"); render(); }
+    catch (e) { toast(e.message, "bad"); }
+  });
   $$("#view [data-plandel]").forEach((b) => b.onclick = async () => {
     if (!confirm("Pakket verwijderen?")) return;
     try { await api("/api/vps/plans", { method: "POST", body: JSON.stringify({ action: "delete", id: Number(b.dataset.plandel) }) }); toast("Pakket verwijderd", "ok"); render(); }
@@ -965,6 +1096,41 @@ function bindRoute(route) {
       catch (err) { toast(err.message, "bad"); render(); }
     });
   }
+  if (route === "tickets") {
+    $("#tk-new").onclick = async () => {
+      try {
+        await api("/api/tickets", { method: "POST", body: JSON.stringify({ action: "create", customer_id: Number($("#tk-cust").value || 0), subject: $("#tk-subject").value.trim(), priority: $("#tk-prio").value, body: $("#tk-body").value.trim() }) });
+        toast("Ticket naar klant gestuurd", "ok"); render();
+      } catch (err) { toast(err.message, "bad"); }
+    };
+    $$("#view [data-topen]").forEach((b) => b.onclick = async () => {
+      const det = $("#tk-detail");
+      if (det.dataset.open === b.dataset.topen) { det.style.display = "none"; det.dataset.open = ""; return; }
+      try {
+        const t = await api("/api/tickets?id=" + b.dataset.topen);
+        det.dataset.open = b.dataset.topen;
+        det.style.display = "block";
+        det.innerHTML = `<div class="card"><h3>#${t.ticket.id} ${esc(t.ticket.subject)} <span class="mut2" style="font-size:12px">klant: ${esc(t.ticket.cust_name || "?")} (${esc(t.ticket.cust_email || "")})</span></h3>
+          ${t.replies.map((r) => `<div class="kv-row"><span><b>${r.author === "admin" ? "🛠️ Jij" : "🧑 Klant"}</b> <span class="mut2" style="font-size:12px">${esc(r.created_at)}</span><br>${esc(r.body)}</span></div>`).join("") || `<p class="hint">Nog geen berichten.</p>`}
+          ${t.ticket.status !== "closed" ? `<div style="display:grid;gap:6px;margin-top:8px"><textarea id="tk-reply" class="inp" rows="2" placeholder="Antwoord naar klant…"></textarea><div style="display:flex;gap:8px"><button class="c-btn sec" id="tk-send">Versturen</button><button class="c-btn sec" id="tk-close">Sluiten</button></div></div>` : `<p class="hint">Ticket gesloten. <button class="mini" id="tk-reopen">Heropenen</button></p>`}</div>`;
+        const snd = $("#tk-send");
+        if (snd) snd.onclick = async () => {
+          try { await api("/api/tickets", { method: "POST", body: JSON.stringify({ action: "reply", id: t.ticket.id, body: $("#tk-reply").value.trim() }) }); toast("Antwoord verstuurd", "ok"); render(); }
+          catch (err) { toast(err.message, "bad"); }
+        };
+        const cl = $("#tk-close");
+        if (cl) cl.onclick = async () => {
+          try { await api("/api/tickets", { method: "POST", body: JSON.stringify({ action: "status", id: t.ticket.id, status: "closed" }) }); toast("Ticket gesloten", "ok"); render(); }
+          catch (err) { toast(err.message, "bad"); }
+        };
+        const ro = $("#tk-reopen");
+        if (ro) ro.onclick = async () => {
+          try { await api("/api/tickets", { method: "POST", body: JSON.stringify({ action: "status", id: t.ticket.id, status: "open" }) }); toast("Ticket heropend", "ok"); render(); }
+          catch (err) { toast(err.message, "bad"); }
+        };
+      } catch (err) { toast(err.message, "bad"); }
+    });
+  }
   if (route === "klanten") {
     $("#f-cust").onsubmit = async (e) => {
       e.preventDefault();
@@ -989,11 +1155,36 @@ function bindRoute(route) {
     if (pl) pl.onsubmit = async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
-      try { await api("/api/portal/login", { method: "POST", body: JSON.stringify({ email: f.get("email"), password: f.get("password") }) }); toast("Welkom!", "ok"); render(); }
+      try { const rr = await api("/api/portal/login", { method: "POST", body: JSON.stringify({ email: f.get("email"), password: f.get("password") }) }); csrf = rr.csrf || csrf; toast("Welkom!", "ok"); render(); }
       catch (err) { toast(err.message, "bad"); }
     };
     const po = $("#b-pout");
     if (po) po.onclick = async () => { try { await api("/api/portal/logout", { method: "POST" }); } catch (e) {} render(); };
+    const ptn = $("#pt-new");
+    if (ptn) ptn.onclick = async () => {
+      try {
+        await api("/api/portal/tickets", { method: "POST", body: JSON.stringify({ action: "create", subject: $("#pt-subject").value.trim(), body: $("#pt-body").value.trim(), priority: $("#pt-prio").value }) });
+        toast("Ticket geopend", "ok"); render();
+      } catch (err) { toast(err.message, "bad"); }
+    };
+    $$("#view [data-pticket]").forEach((row) => row.onclick = async () => {
+      const det = $("#pt-detail");
+      if (det.dataset.open === row.dataset.pticket) { det.style.display = "none"; det.dataset.open = ""; return; }
+      try {
+        const t = await api("/api/portal/tickets?id=" + row.dataset.pticket);
+        det.dataset.open = row.dataset.pticket;
+        det.style.display = "block";
+        det.innerHTML = `
+          <div class="card"><h3>#${t.ticket.id} ${esc(t.ticket.subject)}</h3>
+          ${t.replies.map((r) => `<div class="kv-row"><span><b>${r.author === "admin" ? "🛠️ Host" : "🧑 Jij"}</b> <span class="mut2" style="font-size:12px">${esc(r.created_at)}</span><br>${esc(r.body)}</span></div>`).join("") || `<p class="hint">Nog geen berichten.</p>`}
+          ${t.ticket.status !== "closed" ? `<div style="display:grid;gap:6px;margin-top:8px"><textarea id="pt-reply" class="inp" rows="2" placeholder="Antwoorden…"></textarea><button class="c-btn sec" id="pt-send">Versturen</button></div>` : `<p class="hint">Ticket gesloten.</p>`}</div>`;
+        const snd = $("#pt-send");
+        if (snd) snd.onclick = async () => {
+          try { await api("/api/portal/tickets", { method: "POST", body: JSON.stringify({ action: "reply", id: t.ticket.id, body: $("#pt-reply").value.trim() }) }); toast("Verstuurd", "ok"); render(); }
+          catch (err) { toast(err.message, "bad"); }
+        };
+      } catch (err) { toast(err.message, "bad"); }
+    });
     $$("#view .p-actions button").forEach((b) => b.onclick = async () => {
       const id = b.closest("[data-pvps]").dataset.pvps;
       const act_ = b.dataset.act;

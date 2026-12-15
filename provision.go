@@ -273,6 +273,9 @@ func (s *Server) CloudVpsCreate(tenantID int64, specJSON string) (map[string]any
 	diskGB := int(get("disk_gb", 40))
 	bridge := strField(spec, "bridge", "vmbr0")
 	os := strField(spec, "os", "debian-12")
+	cloudAccID := int64(get("cloud_acc_id", 0))
+	custID := int64(get("customer_id", 0))
+	withIP, _ := spec["with_ip"].(bool)
 
 	// Proxmox-nodes van tenant (online eerst)
 	nodes, err := s.store.NodeList(tenantID)
@@ -334,12 +337,18 @@ func (s *Server) CloudVpsCreate(tenantID int64, specJSON string) (map[string]any
 		return nil, fmt.Errorf("pve create: %w", err)
 	}
 
-	// servers-rij registreren
+	// servers-rij registreren (met cloud-account/klant-koppeling)
 	var svID int64
-	if err := s.store.db.QueryRow(`INSERT INTO servers (tenant_id, node_id, vmid, name, status, cores, memory_mb, disk_gb, pve_member, tags)
-		VALUES ($1,$2,$3,$4,'queued',$5,$6,$7,$8,'cloudvps') RETURNING id`,
-		tenantID, node.ID, vmid, name, cores, memMB, diskGB, nodeName).Scan(&svID); err != nil {
+	if err := s.store.db.QueryRow(`INSERT INTO servers (tenant_id, node_id, vmid, name, status, cores, memory_mb, disk_gb, pve_member, tags, cloud_account_id, assigned_to)
+		VALUES ($1,$2,$3,$4,'queued',$5,$6,$7,$8,'cloudvps',$9,$10) RETURNING id`,
+		tenantID, node.ID, vmid, name, cores, memMB, diskGB, nodeName, nullInt64(cloudAccID), nullInt64(custID)).Scan(&svID); err != nil {
 		return nil, fmt.Errorf("servers-registratie: %w", err)
+	}
+	// IP claimen uit IPAM-pool indien gewenst (within limiet gecontroleerd door CloudVMCreate)
+	if withIP {
+		if ip := s.store.IPAMClaimFree(tenantID, name, svID); ip != "" {
+			_, _ = s.store.dbExec(`UPDATE servers SET ip_address=$2 WHERE id=$1`, svID, ip)
+		}
 	}
 	if err := pve.VMStart(nodeName, vmid); err != nil {
 		return map[string]any{"ok": true, "vmid": vmid, "server_id": svID, "node": nodeName, "start": err.Error()}, nil

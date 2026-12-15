@@ -872,3 +872,7 @@ footer.appfoot{color:var(--mut-2);font-size:12px;text-align:center;padding:20px 
 .chart{width:100%;height:110px;display:block}
 .actions-card .p-actions{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 12px}
 .actions-card .c-btn.sec{width:100%}
+
+/* cloud-accounts (Virtualizor-stijl) */
+.cloudacc{border:1px solid var(--mut);border-radius:10px;padding:10px 12px;margin:8px 0}
+.cloudbar{display:flex;gap:8px;align-items:center;margin:3px 0}

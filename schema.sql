@@ -80,12 +80,38 @@ CREATE TABLE IF NOT EXISTS servers (
   tags            TEXT NOT NULL DEFAULT '',
   rdns            TEXT NOT NULL DEFAULT '',
   assigned_to     BIGINT REFERENCES customers(id) ON DELETE SET NULL,
+  cloud_account_id BIGINT REFERENCES cloud_accounts(id) ON DELETE SET NULL,
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (tenant_id, node_id, vmid)
 );
 CREATE INDEX IF NOT EXISTS idx_servers_tenant ON servers(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_servers_node   ON servers(node_id);
+CREATE INDEX IF NOT EXISTS idx_servers_cloudacc ON servers(cloud_account_id);
+
+CREATE TABLE IF NOT EXISTS tickets (
+  id          BIGSERIAL PRIMARY KEY,
+  tenant_id   BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  customer_id BIGINT REFERENCES customers(id) ON DELETE SET NULL,
+  server_id   BIGINT REFERENCES servers(id) ON DELETE SET NULL,
+  subject     TEXT NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'open',   -- open|customer_reply|answered|closed
+  priority    TEXT NOT NULL DEFAULT 'normal', -- low|normal|high
+  created_by  TEXT NOT NULL DEFAULT 'customer', -- customer|admin
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_tickets_tenant ON tickets(tenant_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS ticket_replies (
+  id         BIGSERIAL PRIMARY KEY,
+  ticket_id  BIGINT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  author     TEXT NOT NULL DEFAULT 'customer', -- customer|admin
+  author_name TEXT NOT NULL DEFAULT '',
+  body       TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_treplies_ticket ON ticket_replies(ticket_id);
 
 
 
@@ -287,6 +313,19 @@ CREATE TABLE IF NOT EXISTS vps_plans (
   active    BOOL NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (tenant_id, name)
+);
+CREATE TABLE IF NOT EXISTS cloud_accounts (
+  id          BIGSERIAL PRIMARY KEY,
+  tenant_id   BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  customer_id BIGINT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+  max_cores   INT NOT NULL,
+  max_mem_mb  INT NOT NULL,
+  max_disk_gb INT NOT NULL,
+  max_ips     INT NOT NULL DEFAULT 1,
+  active      BOOL NOT NULL DEFAULT TRUE,
+  note        TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, customer_id)
 );
 CREATE TABLE IF NOT EXISTS vps_jobs (
   id          BIGSERIAL PRIMARY KEY,

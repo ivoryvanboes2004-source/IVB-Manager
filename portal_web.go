@@ -79,6 +79,12 @@ func (s *Server) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 		tenantID = s.portalDefaultTenant()
 	}
 	cust, hash, err := s.store.CustomerByEmail(tenantID, in.Email)
+	if err != nil {
+		// fallback: zoek over alle tenants (portaal-domein gedeeld tussen tenants)
+		if c2, h2, e2 := s.store.CustomerByEmailAnyTenant(in.Email); e2 == nil {
+			cust, hash, err = c2, h2, nil
+		}
+	}
 	if err != nil || !checkPassword(hash, in.Password) {
 		jsonErr(w, http.StatusUnauthorized, "verkeerde inloggegevens")
 		return

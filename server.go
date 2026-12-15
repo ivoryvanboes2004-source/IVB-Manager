@@ -152,6 +152,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/ipam/addr", s.handleIPAMAddr)
 	s.mux.HandleFunc("/api/vps/jobs", s.handleVpsJobs)
 	s.mux.HandleFunc("/api/vps/plans", s.handleVpsPlans)
+	s.mux.HandleFunc("/api/cloud/accounts", s.handleCloudAccounts)
+	s.mux.HandleFunc("/api/cloud/vm", s.handleCloudVM)
 	s.mux.HandleFunc("/api/vps/job", s.handleVpsJob)
 	s.mux.HandleFunc("/api/paymenter/webhook", s.handlePaymenterWebhook)
 	s.mux.HandleFunc("/api/paymenter/payments", s.handlePaymenterList)
@@ -176,6 +178,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/admin/customers/password", s.handleAdminCustomerPassword)
 	s.mux.HandleFunc("/api/admin/vps", s.handleAdminVps)
 	s.mux.HandleFunc("/api/admin/audit", s.handleAdminAudit)
+	s.mux.HandleFunc("/api/tickets", s.handleTickets)
+	s.mux.HandleFunc("/api/portal/tickets", s.handlePortalTickets)
 
 	// tenant-instellingen
 	s.mux.HandleFunc("/api/settings", s.handleSettings)

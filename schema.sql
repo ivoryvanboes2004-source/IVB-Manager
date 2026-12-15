@@ -224,3 +224,71 @@ CREATE TABLE IF NOT EXISTS portal_audit (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_portal_audit_tenant ON portal_audit(tenant_id, created_at DESC);
+
+-- =====================================================================
+-- Roadmap v0.3: IPAM + Paymenter-koppeling + provisioning-jobs
+-- =====================================================================
+
+-- IPAM: subnetten/pools (echo van PowerDNS-zones maar bron voor toewijzing)
+CREATE TABLE IF NOT EXISTS ipam_pools (
+  id          BIGSERIAL PRIMARY KEY,
+  tenant_id   BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  cidr        TEXT NOT NULL,             -- 89.23.83.0/24 of 2a13:9500:1e2::/48
+  family      INT NOT NULL DEFAULT 4,    -- 4/6
+  gateway     TEXT NOT NULL DEFAULT '',
+  purpose     TEXT NOT NULL DEFAULT 'vps', -- vps|tunnel|management|reserve
+  notes       TEXT NOT NULL DEFAULT '',
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, cidr)
+);
+
+-- IPAM: adressen (handmatig of gekoppeld via sync)
+CREATE TABLE IF NOT EXISTS ipam_addresses (
+  id          BIGSERIAL PRIMARY KEY,
+  tenant_id   BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  pool_id     BIGINT REFERENCES ipam_pools(id) ON DELETE SET NULL,
+  ip          TEXT NOT NULL,
+  hostname    TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'free',  -- free|used|reserved
+  server_id   BIGINT REFERENCES servers(id) ON DELETE SET NULL,
+  rdns        TEXT NOT NULL DEFAULT '',
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, ip)
+);
+CREATE INDEX IF NOT EXISTS idx_ipam_pool ON ipam_addresses(tenant_id, pool_id, status);
+
+-- paymenter-betalingen (mirror van Paymenter-webhooks; geen secrets in DB)
+CREATE TABLE IF NOT EXISTS paymenter_payments (
+  id            BIGSERIAL PRIMARY KEY,
+  tenant_id     BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  invoice_id    TEXT NOT NULL DEFAULT '',
+  customer_ref  TEXT NOT NULL DEFAULT '',
+  amount_cents  BIGINT NOT NULL DEFAULT 0,
+  currency      TEXT NOT NULL DEFAULT 'EUR',
+  status        TEXT NOT NULL DEFAULT 'pending', -- pending|paid|failed|refunded
+  service_ref   TEXT NOT NULL DEFAULT '',
+  raw           JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_paymenter_tenant ON paymenter_payments(tenant_id, created_at DESC);
+
+-- provisioning-jobs: reinstall/build-queue (workers draaien async)
+CREATE TABLE IF NOT EXISTS vps_jobs (
+  id          BIGSERIAL PRIMARY KEY,
+  tenant_id   BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  server_id   BIGINT REFERENCES servers(id) ON DELETE SET NULL,
+  vmid        INT NOT NULL DEFAULT 0,
+  node_id     BIGINT REFERENCES nodes(id) ON DELETE SET NULL,
+  job_type    TEXT NOT NULL,            -- reinstall|build|password_reset|iso_mount
+  os          TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'queued',   -- queued|running|done|failed
+  progress    INT NOT NULL DEFAULT 0,
+  message     TEXT NOT NULL DEFAULT '',
+  created_by  BIGINT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_vps_jobs_tenant ON vps_jobs(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vps_jobs_open ON vps_jobs(status) WHERE status IN ('queued','running');

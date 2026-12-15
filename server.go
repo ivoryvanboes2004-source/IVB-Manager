@@ -90,6 +90,7 @@ func (s *Server) startAutoSync() {
 		log.Printf("[autosync] pass done")
 	}
 	go syncAll()
+	s.RunVpsWorker()
 	go func() {
 		t := time.NewTicker(5 * time.Minute)
 		defer t.Stop()
@@ -144,6 +145,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/rdns/overview", s.handleRdnsOverview)
 	s.mux.HandleFunc("/api/rdns/set", s.handleRdnsSet)
 	s.mux.HandleFunc("/api/rdns/history", s.handleRdnsHistory)
+	s.mux.HandleFunc("/api/ipam", s.handleIPAM)
+	s.mux.HandleFunc("/api/ipam/pool", s.handleIPAMPool)
+	s.mux.HandleFunc("/api/ipam/addr", s.handleIPAMAddr)
+	s.mux.HandleFunc("/api/vps/jobs", s.handleVpsJobs)
+	s.mux.HandleFunc("/api/vps/job", s.handleVpsJob)
+	s.mux.HandleFunc("/api/paymenter/webhook", s.handlePaymenterWebhook)
+	s.mux.HandleFunc("/api/paymenter/payments", s.handlePaymenterList)
 	s.mux.HandleFunc("/api/servers/live", s.handleServerLive)
 	s.mux.HandleFunc("/api/servers/samples", s.handleServerSamples)
 

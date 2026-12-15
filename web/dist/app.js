@@ -289,6 +289,62 @@ ${Object.keys(zoneGroups).sort().map((z) => `
 </div>`;
 };
 
+views.ipam = async () => {
+  const d = await api("/api/ipam");
+  const pools = d.pools || [];
+  const loose = d.loose || [];
+  return `
+<div class="pagehead"><div><h1>IPAM</h1><p class="ph-sub">${pools.length} pools · adresbeheer voor VPS- en tunnelnetwerken</p></div></div>
+<div class="card">
+  <h2>＋ Pool toevoegen</h2>
+  <form id="f-pool" class="grid">
+    <div><label>Naam</label><input name="name" required placeholder="ivb-ipv4"></div>
+    <div><label>CIDR</label><input name="cidr" required placeholder="89.23.83.0/24"></div>
+    <div><label>Gateway</label><input name="gateway" placeholder="89.23.83.1"></div>
+    <div><label>Doel</label><select name="purpose"><option value="vps">VPS</option><option value="tunnel">GRE/WG-tunnel</option><option value="management">Management</option><option value="reserve">Reserve</option></select></div>
+    <label class="span2" style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="seed" checked> automatisch vullen (/24 of kleiner)</label>
+    <div class="span2"><button>＋ Toevoegen</button></div>
+  </form>
+</div>
+${pools.map((p) => `
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+    <div><h2 style="margin:0">${esc(p.name)}</h2><span class="mut mono">${esc(p.cidr)}${p.gateway ? " · gw " + esc(p.gateway) : ""} · ${esc(p.purpose)}</span></div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <span class="pill running">${p.used} gebruikt</span>
+      <span class="pill stopped">${p.free} vrij</span>
+      <button class="mini" data-poolseed="${p.id}" title="Opnieuw vullen">↻ vullen</button>
+      <button class="mini warnm" data-pooldel="${p.id}" title="Verwijderen">✕</button>
+    </div>
+  </div>
+</div>`).join("")}
+<div class="card">
+  <h3>Losse adressen</h3>
+  ${loose.length ? `<div class="table-wrap"><table class="t"><thead><tr><th>IP</th><th>Status</th><th>Hostname</th></tr></thead><tbody>
+    ${loose.map((a) => `<tr><td class="mono">${esc(a.ip)}</td><td><span class="pill ${a.status === "free" ? "stopped" : "running"}">${esc(a.status)}</span></td><td class="mono">${esc(a.hostname || "—")}</td></tr>`).join("")}
+  </tbody></table></div>` : `<p class="hint">Geen losse adressen.</p>`}
+</div>`;
+};
+
+views.betalingen = async () => {
+  const d = await api("/api/paymenter/payments");
+  const pays = d.payments || [];
+  return `
+<div class="pagehead"><div><h1>Betalingen</h1><p class="ph-sub">Paymenter-koppeling ${d.configured ? '<span class="pill running">geconfigureerd</span>' : '<span class="pill stopped">niet geconfigureerd</span>'}</p></div></div>
+${d.configured ? "" : `<div class="rdns-notice">Zet <span class="mono">PAYMENTER_URL</span>, <span class="mono">PAYMENTER_API_KEY</span> en <span class="mono">PAYMENTER_WEBHOOK_SECRET</span> als env-var bij het panel. Webhook-URL: <span class="mono">/api/paymenter/webhook</span></div>`}
+<div class="card">
+  <div class="table-wrap"><table class="t">
+    <thead><tr><th>Wanneer</th><th>Factuur</th><th>Klant</th><th>Bedrag</th><th>Status</th><th>Service</th></tr></thead>
+    <tbody>
+    ${pays.length ? pays.map((x) => `
+      <tr><td class="mono">${esc(x.at)}</td><td class="mono">${esc(x.invoice || "—")}</td><td>${esc(x.customer || "—")}</td><td class="mono">${esc(x.amount)}</td><td><span class="pill ${x.status === "paid" ? "running" : x.status === "failed" ? "stopped" : "unknown"}">${esc(x.status)}</span></td><td class="mono">${esc(x.service || "—")}</td></tr>
+    `).join("") : `<tr><td colspan="6" class="mut">Nog geen betalingen ontvangen.</td></tr>`}
+    </tbody>
+  </table></div>
+</div>`;
+};
+
+
 views.nodes = async () => {
   const d = await api("/api/nodes");
   const n = d.nodes || [];
@@ -398,6 +454,15 @@ views.server = async () => {
       <button class="mini warnm" data-act="stop" title="Stop"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Stop</button>
     </div>
     ${ip ? `<button class="c-btn sec rdnsedit" data-id="${id}" data-ip="${esc(ip)}" data-rdns="${esc(x.rdns || "")}">rDNS instellen…</button>` : ""}
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <select id="sel-reins" class="mini" style="padding:6px 10px">
+        <option value="debian-12">Debian 12</option>
+        <option value="ubuntu-24.04">Ubuntu 24.04</option>
+        <option value="alpine-3.21">Alpine 3.21</option>
+        <option value="rocky-9">Rocky 9</option>
+      </select>
+      <button class="c-btn sec" id="b-reins" data-id="${id}">Herinstalleren</button>
+    </div>
   </div>
 </div>`;
 };
@@ -816,6 +881,8 @@ function bindRoute(route) {
   }
   if (route === "servers") bindServers();
   if (route === "rdns") bindRdns();
+  if (route === "ipam") bindIPAM();
+  if (route === "betalingen") {} /* read-only */
   if (route === "server") bindServerDetail();
   if (route === "server") {
     // server-route is geen view-key: handmatig renderen (views.server heeft params nodig)
@@ -850,6 +917,25 @@ function bindRdns() {
     } catch (e) { toast(e.message || "rDNS-wijziging mislukt", "err"); }
   });
 }
+
+function bindIPAM() {
+  const f = $("#f-pool");
+  if (f) f.onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(f);
+    try {
+      const r = await api("/api/ipam/pool", { method: "POST", body: JSON.stringify({ name: fd.get("name"), cidr: fd.get("cidr"), gateway: fd.get("gateway"), purpose: fd.get("purpose"), seed: fd.get("seed") === "on", action: "add" }) });
+      toast(`Pool toegevoegd${r.seeded ? ` · ${r.seeded} adressen gevuld` : ""}`, "ok");
+      render();
+    } catch (err) { toast(err.message, "bad"); }
+  };
+  $$("#view [data-poolseed]").forEach((b) => b.onclick = async () => {
+    try { const r = await api("/api/ipam/pool", { method: "POST", body: JSON.stringify({ id: Number(b.dataset.poolseed), action: "seed" }) }); toast(`${r.seeded} adressen gevuld`, "ok"); render(); } catch (err) { toast(err.message, "bad"); }
+  });
+  $$("#view [data-pooldel]").forEach((b) => b.onclick = async () => {
+    if (confirm("Pool verwijderen?")) { try { await api("/api/ipam/pool", { method: "POST", body: JSON.stringify({ id: Number(b.dataset.pooldel), action: "delete" }) }); toast("Pool verwijderd", "ok"); render(); } catch (err) { toast(err.message, "bad"); } }
+  });
+}
 function bindServerDetail() {
   $$("#view .p-actions button").forEach((b) => b.onclick = () => act(new URLSearchParams(location.hash.split("?")[1] || "").get("id"), b.dataset.act));
   $$("#view .rdnsedit").forEach((b) => b.onclick = async () => {
@@ -862,6 +948,18 @@ function bindServerDetail() {
       render();
     } catch (e) { toast(e.message, "bad"); }
   });
+
+  const rb = $("#b-reins");
+  if (rb) rb.onclick = async () => {
+    const sel = $("#sel-reins");
+    const os = sel ? sel.value : "debian-12";
+    if (!confirm(`Herinstalleer met ${os}? De VM wordt gestopt, de installer-ISO geboot. Data raakt weg!`)) return;
+    try {
+      const r = await api("/api/vps/job", { method: "POST", body: JSON.stringify({ server_id: Number(rb.dataset.id), job_type: "reinstall", os }) });
+      toast(`Herinstallatie-job ${r.job_id} in de queue`, "ok");
+      render();
+    } catch (e) { toast(e.message, "bad"); }
+  };
 }
 
 /* ---------- boot ---------- */

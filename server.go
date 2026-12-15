@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -144,11 +145,13 @@ func (s *Server) routes() {
 	// rdns-pagina (subnet-overzicht)
 	s.mux.HandleFunc("/api/rdns/overview", s.handleRdnsOverview)
 	s.mux.HandleFunc("/api/rdns/set", s.handleRdnsSet)
+	s.mux.HandleFunc("/api/rdns/zone", s.handleRdnsZone)
 	s.mux.HandleFunc("/api/rdns/history", s.handleRdnsHistory)
 	s.mux.HandleFunc("/api/ipam", s.handleIPAM)
 	s.mux.HandleFunc("/api/ipam/pool", s.handleIPAMPool)
 	s.mux.HandleFunc("/api/ipam/addr", s.handleIPAMAddr)
 	s.mux.HandleFunc("/api/vps/jobs", s.handleVpsJobs)
+	s.mux.HandleFunc("/api/vps/plans", s.handleVpsPlans)
 	s.mux.HandleFunc("/api/vps/job", s.handleVpsJob)
 	s.mux.HandleFunc("/api/paymenter/webhook", s.handlePaymenterWebhook)
 	s.mux.HandleFunc("/api/paymenter/payments", s.handlePaymenterList)
@@ -953,6 +956,31 @@ func (s *Server) handleRdnsOverview(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, e)
 		}
+		// Hele subnet in beeld: voor een /24-equivalente v4-zone (zoals 83.23.89.in-addr.arpa.)
+		// de overige adressen als 'vrij' tonen (cap 256 adressen per zone).
+		if strings.HasSuffix(zone, ".in-addr.arpa.") {
+			zp := strings.Split(strings.TrimSuffix(zone, ".in-addr.arpa."), ".")
+			if len(zp) == 3 { // a.b.c → /24-zone
+				base := zp[2] + "." + zp[1] + "." + zp[0]
+				for i := 1; i <= 254; i++ {
+					ip := base + "." + strconv.Itoa(i)
+					found := false
+					for _, e := range out {
+						if e.IP == ip {
+							found = true
+							break
+						}
+					}
+					if !found {
+						e := RdnsEntry{IP: ip, Rdns: "", InPowerDNS: true, Zone: zone}
+						if vm, ok := vms[ip]; ok {
+							e.ServerID, e.VmID, e.Name, e.Node, e.Status = vm.ServerID, vm.VmID, vm.Name, vm.Node, vm.Status
+						}
+						out = append(out, e)
+					}
+				}
+			}
+		}
 		zl = append(zl, map[string]any{"zone": zone, "count": count})
 	}
 	// Vrij beheerbaar IP's ( GRE/WG-endpoints nog zonder VM) toevoegen
@@ -1005,6 +1033,40 @@ func (s *Server) pdnsZones() ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// reverseZoneForCIDR: geeft de kleinste reverse-zone (in-addr.arpa/ip6.arpa) die de hele prefix dekt.
+// v4: veelvouden van 8 bits (/8,/16,/24,/32); v6: veelvouden van 4 bits (bijv. /48).
+func reverseZoneForCIDR(cidr string) (string, error) {
+	_, ipnet, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return "", errors.New("ongeldig CIDR (bijv. 89.23.83.0/24)")
+	}
+	if ip4 := ipnet.IP.To4(); ip4 != nil {
+		ones, _ := ipnet.Mask.Size()
+		if ones%8 != 0 || ones == 0 {
+			return "", errors.New("v4-prefix moet een veelvoud van 8 zijn (/8, /16, /24, /32)")
+		}
+		parts := []string{}
+		for i := ones/8 - 1; i >= 0; i-- {
+			parts = append(parts, strconv.Itoa(int(ip4[i])))
+		}
+		return strings.Join(parts, ".") + ".in-addr.arpa.", nil
+	}
+	ones, _ := ipnet.Mask.Size()
+	if ones%4 != 0 || ones == 0 {
+		return "", errors.New("v6-prefix moet een veelvoud van 4 zijn (bijv. /48)")
+	}
+	full := expandIPv6(ipnet.IP.To16())
+	if full == "" {
+		return "", errors.New("v6-net ongeldig")
+	}
+	nib := full[:ones/4]
+	rev := []byte{}
+	for i := len(nib) - 1; i >= 0; i-- {
+		rev = append(rev, nib[i])
+	}
+	return strings.Join(strings.Split(string(rev), ""), ".") + ".ip6.arpa.", nil
 }
 
 // ptrNameToIP: PTR-recordnaam + zone → IP (v4 en v6).
@@ -1066,6 +1128,85 @@ func (s *Server) pdnsGetRaw(path string, out *json.RawMessage) error {
 	}
 	*out = json.RawMessage(b)
 	return nil
+}
+
+// handleRdnsZone: POST {cidr, ns1?, ns2?} — maakt de reverse-zone in PowerDNS klaar voor gebruik:
+// zone (Master) + SOA (ns1/ns2) + NS-records. Bestaande zones worden met rust gelaten.
+func (s *Server) handleRdnsZone(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	if r.Method != http.MethodPost || !s.csrfCheck(r) {
+		jsonErr(w, http.StatusBadRequest, "POST + CSRF vereist")
+		return
+	}
+	var in struct {
+		CIDR string `json:"cidr"`
+		NS1  string `json:"ns1"`
+		NS2  string `json:"ns2"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	ns1 := strings.ToLower(strings.TrimSpace(in.NS1))
+	if ns1 == "" {
+		ns1 = "ns1.ivb-netwerk.nl"
+	}
+	ns2 := strings.ToLower(strings.TrimSpace(in.NS2))
+	if ns2 == "" {
+		ns2 = "ns2.ivb-netwerk.nl"
+	}
+	for _, n := range []string{ns1, ns2} {
+		if !regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,120})$`).MatchString(strings.TrimSuffix(n, ".")) {
+			jsonErr(w, http.StatusBadRequest, "ongeldige NS-hostname: "+n)
+			return
+		}
+	}
+	zone, err := reverseZoneForCIDR(strings.TrimSpace(in.CIDR))
+	if err != nil {
+		jsonErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// bestaat de zone al?
+	var probe json.RawMessage
+	if err := s.pdnsGetRaw("/servers/localhost/zones/"+url.PathEscape(zone), &probe); err == nil && len(probe) > 0 {
+		jsonOK(w, map[string]any{"ok": true, "zone": zone, "created": false, "msg": "zone bestond al"})
+		return
+	}
+	// zone-create (Master); RRsets via replace-rrsets in dezelfde call
+	dot := func(h string) string {
+		if !strings.HasSuffix(h, ".") {
+			return h + "."
+		}
+		return h
+	}
+	ns1d, ns2d := dot(ns1), dot(ns2)
+	hostmaster := dot("hostmaster." + ns1d)
+	serial := time.Now().Format("2006010203")
+	soa := fmt.Sprintf("%s %s %s 10800 3600 604800 3600", ns1d, hostmaster, serial)
+	doc := map[string]any{
+		"name":         zone,
+		"kind":         "Master",
+		"dnssec":       false,
+		"soa_edit_api": "DEFAULT",
+		"rrsets": []map[string]any{
+			{"name": zone, "type": "SOA", "ttl": 3600, "changetype": "REPLACE", "records": []map[string]any{{"content": soa, "disabled": false}}},
+			{"name": zone, "type": "NS", "ttl": 3600, "changetype": "REPLACE", "records": []map[string]any{
+				{"content": ns1d, "disabled": false},
+				{"content": ns2d, "disabled": false},
+			}},
+		},
+	}
+	if err := pdnsRequest("/servers/localhost/zones", "POST", doc); err != nil {
+		jsonErr(w, 502, "powerdns zone-create mislukt: "+err.Error())
+		return
+	}
+	// audit
+	_, _ = s.store.dbExec(`INSERT INTO portal_auditlog (tenant_id, actor, action, detail) VALUES ($1,$2,'rdns_zone_add',$3)`,
+		uc.TenantID, uc.Email, "zone "+zone+" aangemaakt ("+in.CIDR+")")
+	jsonOK(w, map[string]any{"ok": true, "zone": zone, "created": true})
 }
 
 // handleRdnsHistory: mutatie-log.

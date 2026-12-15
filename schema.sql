@@ -275,6 +275,19 @@ CREATE TABLE IF NOT EXISTS paymenter_payments (
 CREATE INDEX IF NOT EXISTS idx_paymenter_tenant ON paymenter_payments(tenant_id, created_at DESC);
 
 -- provisioning-jobs: reinstall/build-queue (workers draaien async)
+
+CREATE TABLE IF NOT EXISTS vps_plans (
+  id        BIGSERIAL PRIMARY KEY,
+  tenant_id BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  name      TEXT NOT NULL,
+  cores     INT NOT NULL,
+  memory_mb INT NOT NULL,
+  disk_gb   INT NOT NULL,
+  price_eur NUMERIC(10,2) NOT NULL DEFAULT 0,
+  active    BOOL NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, name)
+);
 CREATE TABLE IF NOT EXISTS vps_jobs (
   id          BIGSERIAL PRIMARY KEY,
   tenant_id   BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,

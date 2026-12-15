@@ -177,13 +177,29 @@ views.servers = async () => {
   const wip = s.filter((x) => x.ip_address || netTag(x)).length;
   const memGB = (x) => x.MemoryMB || x.memory_mb || 0;
   let jobs = [];
+  let plans = [];
   try { jobs = (await api("/api/vps/jobs")).jobs || []; } catch {}
+  try { plans = (await api("/api/vps/plans")).plans || []; } catch {}
   const jpill = (st) => `<span class="pill ${st === "done" ? "running" : st === "failed" ? "stopped" : "installing"}">${esc(st)}</span>`;
   const jobsHtml = jobs.length ? `
 <div class="card" style="margin-top:16px">
   <h2>Provisioning-jobs</h2>
   ${jobs.map((j) => `<div class="kv-row"><span class="mono">#${j.id} ${esc(j.job_type)}${j.server_id ? ` · server ${j.server_id}` : ""}</span><span style="flex:1"><div style="height:5px;background:var(--mut);border-radius:3px;overflow:hidden"><div style="width:${j.progress||0}%;height:100%;background:var(--acc)"></div></div><span class="mut2" style="font-size:11px">${esc(j.message||"")}</span></span>${jpill(j.status)}</div>`).join("")}
 </div>` : "";
+
+  const plansHtml = `
+<div class="card" style="margin-top:16px">
+  <h2>VPS-pakketten</h2>
+  ${plans.length ? plans.map((pl) => `<div class="kv-row"><span>${esc(pl.name)} <span class="mut2" style="font-size:12px">(${pl.cores} vCPU · ${pl.memory_mb} MB · ${pl.disk_gb} GB · €${Number(pl.price_eur).toFixed(2)}/mnd)</span></span><button class="mini warnm" data-plandel="${pl.id}" title="Verwijderen">✕</button></div>`).join("") : `<p class="hint">Nog geen pakketten.</p>`}
+  <div style="display:grid;grid-template-columns:1fr 70px 90px 80px 80px auto;gap:6px;margin-top:8px">
+    <input id="pl-name" class="inp" placeholder="Naam (bijv. Basic)">
+    <input id="pl-cores" class="inp" type="number" min="1" placeholder="vCPU">
+    <input id="pl-mem" class="inp" type="number" min="128" placeholder="RAM MB">
+    <input id="pl-disk" class="inp" type="number" min="5" placeholder="Disk GB">
+    <input id="pl-price" class="inp" type="number" step="0.01" min="0" placeholder="€/mnd">
+    <button class="c-btn sec" id="pl-add">+ Pakket</button>
+  </div>
+</div>`;
   return `
 <div class="pagehead">
   <div><h1>VPS</h1><p class="ph-sub">${s.length} virtuele servers · ${run} actief · ${wip} met IP</p></div>
@@ -195,6 +211,11 @@ views.servers = async () => {
 <div id="vps-build-modal" style="display:none">
   <div class="card" style="max-width:520px;margin:12px auto">
     <h2>Nieuwe cloud-VPS</h2>
+    <label class="mut2" style="font-size:12px">Pakket</label>
+    <select id="bv-plan" class="inp" style="width:100%;margin-bottom:8px">
+      <option value="">— custom (handmatig) —</option>
+      ${plans.map((pl) => `<option value="${pl.id}" data-cores="${pl.cores}" data-mem="${pl.memory_mb}" data-disk="${pl.disk_gb}" data-price="${pl.price_eur}">${esc(pl.name)} · ${pl.cores} vCPU · ${(pl.memory_mb/1024).toFixed(pl.memory_mb%1024?1:0)} GB RAM · ${pl.disk_gb} GB · €${Number(pl.price_eur).toFixed(2)}/mnd</option>`).join("")}
+    </select>
     <label class="mut2" style="font-size:12px">Naam (hostname-label)</label>
     <input id="bv-name" class="inp" placeholder="web01" style="width:100%;margin-bottom:8px">
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px">
@@ -264,7 +285,8 @@ ${s.map((x) => {
 }).join("")}
 </div>
 <div id="vps-none" style="display:none" class="c-empty"><b>Geen servers gevonden</b><p class="hint">Pas je zoekopdracht of filter aan.</p></div>
-${jobsHtml}`;
+${jobsHtml}
+${plansHtml}`;
 };
 
 views.rdns = async () => {
@@ -293,11 +315,32 @@ views.rdns = async () => {
   return `
 <div class="pagehead">
   <div><h1>rDNS / PTR-beheer</h1><p class="ph-sub">${E.length} records uit PowerDNS ${zones.map((z) => `· ${esc(zShort(z.zone))} (${z.count})`).join(" ")}</p></div>
-  <a class="c-btn sec" href="https://www.cloudflare.com/inspectdomain/" target="_blank" rel="noopener">Wereldcheck ↗</a>
+  <div style="display:flex;gap:10px;flex-wrap:wrap">
+    <select id="rdns-zonefilter" class="vps-sel"><option value="">Alle zones</option>${zones.map((z) => `<option value="${esc(z.zone)}">${esc(zShort(z.zone))} (${z.count})</option>`).join("")}</select>
+    <button class="c-btn sec" id="b-subnet">+ Subnet toevoegen</button>
+    <a class="c-btn sec" href="https://www.cloudflare.com/inspectdomain/" target="_blank" rel="noopener">Wereldcheck ↗</a>
+  </div>
+</div>
+<div id="rdns-subnet-form" style="display:none">
+  <div class="card" style="max-width:560px;margin:12px auto">
+    <h2>Reverse-subnet in PowerDNS zetten</h2>
+    <p class="hint">Maakt de zone (Master) aan met SOA + NS (ns1/ns2). Vul bijv. <span class="mono">89.23.84.0/24</span> of een IPv6-/48 <span class="mono">2a13:9500:1e3::/48</span>. Bestaande zones blijven onaangetast.</p>
+    <label class="mut2" style="font-size:12px">CIDR (subnet)</label>
+    <input id="sn-cidr" class="inp" placeholder="89.23.84.0/24" style="width:100%;margin-bottom:8px">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+      <div><label class="mut2" style="font-size:12px">NS 1</label><input id="sn-ns1" class="inp" value="ns1.ivb-netwerk.nl" style="width:100%"></div>
+      <div><label class="mut2" style="font-size:12px">NS 2</label><input id="sn-ns2" class="inp" value="ns2.ivb-netwerk.nl" style="width:100%"></div>
+    </div>
+    <div style="display:flex;gap:10px">
+      <button class="c-btn sec" id="sn-go">Zone aanmaken in PowerDNS</button>
+      <button class="c-btn sec" id="sn-cancel">Annuleer</button>
+    </div>
+    <p class="hint" style="margin-top:8px">NS-IP's zet je als A/AAAA in de forward-zone <span class="mono">ivb-netwerk.nl</span>; IPXO-delegatie stuurt hierna het wereldwijde verkeer.</p>
+  </div>
 </div>
 <div class="rdns-notice">Bron van waarheid: PowerDNS (ns1/ns2.ivb-netwerk.nl) — elk IP in de zones is hier vrij aanpasbaar, ook zonder VPS (ideaal voor GRE/WG-tunnels). De IPXO-delegatie (owner-stap in de IPXO-portal) stuurt wereldwijde reverse-queries hiernaartoe.</div>
 ${Object.keys(zoneGroups).sort().map((z) => `
-<div class="zone-block">
+<div class="zone-block" data-zone="${esc(z)}">
   <div class="zone-head"><h3>${esc(zShort(z))}</h3><span class="mut">${zoneGroups[z].length} PTR-records</span></div>
   <div class="card table-wrap"><table class="t">
     <thead><tr><th>IP</th><th>Host</th><th>VPS</th><th>Status</th><th>PTR-record</th></tr></thead>
@@ -772,7 +815,23 @@ function bindServers() {
   const bm = $("#vps-build-modal");
   if (bm) {
     $("#b-newvps").onclick = () => { bm.style.display = bm.style.display === "none" ? "block" : "none"; };
+    const psel = $("#bv-plan");
+    if (psel) psel.onchange = () => {
+      const o = psel.selectedOptions[0];
+      if (o && o.value) {
+        $("#bv-cores").value = o.dataset.cores;
+        $("#bv-mem").value = o.dataset.mem;
+        $("#bv-disk").value = o.dataset.disk;
+      }
+    };
     $("#bv-cancel").onclick = () => { bm.style.display = "none"; };
+    $("#pl-add").onclick = async () => {
+      try {
+        const r = await api("/api/vps/plans", { method: "POST", body: JSON.stringify({ action: "add", name: $("#pl-name").value.trim(), cores: Number($("#pl-cores").value||0), memory_mb: Number($("#pl-mem").value||0), disk_gb: Number($("#pl-disk").value||0), price_eur: Number($("#pl-price").value||0) }) });
+        toast(`Pakket toegevoegd (id ${r.id})`, "ok");
+        render();
+      } catch (e) { toast(e.message, "bad"); }
+    };
     $("#bv-go").onclick = async () => {
       const payload = {
         job_type: "build",
@@ -795,6 +854,11 @@ function bindServers() {
   $("#vps-q").oninput = (e) => { vpsQ = e.target.value.toLowerCase(); applyVps(); };
   $$("#view .vps-chip").forEach((c) => c.onclick = () => { vpsSt = c.dataset.st; $$("#view .vps-chip").forEach((x) => x.classList.toggle("on", x === c)); applyVps(); });
   $("#vps-sort").onchange = (e) => { vpsSort = e.target.value; applyVpsSort(); };
+  $$("#view [data-plandel]").forEach((b) => b.onclick = async () => {
+    if (!confirm("Pakket verwijderen?")) return;
+    try { await api("/api/vps/plans", { method: "POST", body: JSON.stringify({ action: "delete", id: Number(b.dataset.plandel) }) }); toast("Pakket verwijderd", "ok"); render(); }
+    catch (e) { toast(e.message, "bad"); }
+  });
   $$("#view .srv-card").forEach((card) => {
     $$(".mini[data-act]", card).forEach((b) => b.onclick = () => act(card.dataset.id, b.dataset.act));
     card.onclick = (e) => {
@@ -967,6 +1031,26 @@ function bindRoute(route) {
 }
 
 function bindRdns() {
+  const zf = $("#rdns-zonefilter");
+  if (zf) zf.onchange = () => {
+    const z = zf.value;
+    $$("#view .zone-block").forEach((b) => b.style.display = (!z || b.dataset.zone === z) ? "" : "none");
+  };
+  const sf = $("#rdns-subnet-form");
+  if (sf) {
+    $("#b-subnet").onclick = () => { sf.style.display = sf.style.display === "none" ? "block" : "none"; };
+    $("#sn-cancel").onclick = () => { sf.style.display = "none"; };
+    $("#sn-go").onclick = async () => {
+      const cidr = $("#sn-cidr").value.trim();
+      if (!cidr) { toast("Vul een CIDR in", "bad"); return; }
+      try {
+        const r = await api("/api/rdns/zone", { method: "POST", body: JSON.stringify({ cidr, ns1: $("#sn-ns1").value.trim(), ns2: $("#sn-ns2").value.trim() }) });
+        toast(r.created ? `Zone ${r.zone} aangemaakt in PowerDNS` : r.msg || "Zone bestond al", "ok");
+        sf.style.display = "none";
+        render();
+      } catch (e) { toast(e.message, "bad"); }
+    };
+  }
   $$("#view .rdnsfree").forEach((b) => b.onclick = async () => {
     const cur = b.dataset.rdns || "";
     const h = prompt(`PTR voor ${b.dataset.ip}\n(leeg = wissen → default hosted-by PTR):`, cur);

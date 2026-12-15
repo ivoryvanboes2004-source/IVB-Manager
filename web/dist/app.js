@@ -138,6 +138,12 @@ views.servers = async () => {
   const run = s.filter((x) => st(x) === "running").length;
   const stop = s.filter((x) => st(x) === "stopped").length;
   const memGB = (x) => x.MemoryMB || x.memory_mb || 0;
+const netTag = (x) => {
+  const t = String(x.tags || "").trim();
+  if (!t) return "";
+  const m = t.match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/);
+  return m ? m[0] : "";
+};
   return `
 <div class="pagehead">
   <div><h1>VPS</h1><p class="ph-sub">${s.length} virtuele servers · ${run} actief</p></div>
@@ -159,11 +165,11 @@ ${s.map((x) => {
       ${pill(st(x))}
     </div>
     <div class="srv-specs">
-      <span title="CPU">🧠 ${x.cores || 0} vCPU</span>
-      <span title="RAM">🧩 ${memGB(x) ? (memGB(x) / 1024).toFixed(1) : "0"} GB</span>
-      <span title="Disk">💾 ${x.disk_gb || 0} GB</span>
-      ${x.ip_address ? `<span title="IP" class="mono">🌐 ${esc(x.ip_address)}</span>` : ""}
+      <span class="sp"><svg class="sp-i" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1.5V4M15 1.5V4M9 20v2.5M15 20v2.5M1.5 9H4M1.5 15H4M20 9h2.5M20 15h2.5"/></svg>${x.cores || 0} vCPU</span>
+      <span class="sp"><svg class="sp-i" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 7V4.5M11 7V4.5M15 7V4.5M19 7V4.5"/><path d="M7 13.5h.01M10.5 13.5h.01M14 13.5h.01"/></svg>${memGB(x) ? (memGB(x) / 1024).toFixed(1) : "0"} GB</span>
+      <span class="sp"><svg class="sp-i" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>${x.disk_gb || 0} GB</span>
     </div>
+    <div class="srv-net"><svg class="sp-i" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="13.5" width="6" height="6" rx="1.5"/><rect x="15.5" y="13.5" width="6" height="6" rx="1.5"/><path d="M5.5 13.5V9M18.5 13.5V9M8.5 8.5h7M5.5 9h3V6.5h7V9h3"/></svg><span class="mono">${esc(x.ip_address || netTag(x))}</span>${x.ip_address || netTag(x) ? "" : `<span class="mut2">geen IP bekend</span>`}</div>
     <div class="p-actions">
       <button class="mini" data-act="start" title="Start"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 5v14l12-7z"/></svg></button>
       <button class="mini" data-act="stop" title="Stop"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
@@ -462,6 +468,9 @@ function act(id, a) {
 }
 function bindServers() {
   $("#b-sync").onclick = () => syncAll();
+  $$("#view .srv-card").forEach((card) => {
+    $$(".mini", card).forEach((b) => b.onclick = () => act(card.dataset.id, b.dataset.act));
+  });
   $$("#view tbody tr").forEach((tr) => {
     $$(".actions button", tr).forEach((b) => b.onclick = () => act(tr.dataset.id, b.dataset.act));
   });

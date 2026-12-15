@@ -237,6 +237,7 @@ type VmServer struct {
 	MemoryMB   int    `json:"memory_mb"`
 	DiskGB     int64  `json:"disk_gb"`
 	IPAddress  string `json:"ip_address"`
+	Tags       string `json:"tags"`
 	AssignedTo int64  `json:"assigned_to"`
 }
 
@@ -270,7 +271,7 @@ func (s *Store) ServerList(tenantID int64, limit int) ([]VmServer, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	rows, err := s.db.Query(`SELECT id, node_id, COALESCE(pve_member,''), vmid, COALESCE(name,''), COALESCE(status,''), COALESCE(cores,0), COALESCE(memory_mb,0), COALESCE(disk_gb,0), COALESCE(ip_address,''), COALESCE(assigned_to,0)
+	rows, err := s.db.Query(`SELECT id, node_id, COALESCE(pve_member,''), vmid, COALESCE(name,''), COALESCE(status,''), COALESCE(cores,0), COALESCE(memory_mb,0), COALESCE(disk_gb,0), COALESCE(ip_address,''), COALESCE(tags,''), COALESCE(assigned_to,0)
 		FROM servers WHERE tenant_id=$1 ORDER BY node_id, vmid LIMIT $2`, tenantID, limit)
 	if err != nil {
 		return nil, err
@@ -280,7 +281,7 @@ func (s *Store) ServerList(tenantID int64, limit int) ([]VmServer, error) {
 	for rows.Next() {
 		var sv VmServer
 		var nodeID int64
-		if err := rows.Scan(&sv.ID, &nodeID, &sv.PveMember, &sv.VmID, &sv.Name, &sv.Status, &sv.Cores, &sv.MemoryMB, &sv.DiskGB, &sv.IPAddress, &sv.AssignedTo); err != nil {
+		if err := rows.Scan(&sv.ID, &nodeID, &sv.PveMember, &sv.VmID, &sv.Name, &sv.Status, &sv.Cores, &sv.MemoryMB, &sv.DiskGB, &sv.IPAddress, &sv.Tags, &sv.AssignedTo); err != nil {
 			return nil, err
 		}
 		sv.TenantID = tenantID
@@ -505,13 +506,13 @@ func (s *Store) ServersUpsertFromPVEMetrics(tenantID, nodeID int64, vms []VmReso
 		diskGB := vm.MaxDisk / (1024 * 1024 * 1024)
 		var id int64
 		var insertedOne bool
-		err := s.db.QueryRow(`INSERT INTO servers (tenant_id, node_id, vmid, name, status, pve_member, cores, memory_mb, disk_gb, ip_address, updated_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'',$10)
+		err := s.db.QueryRow(`INSERT INTO servers (tenant_id, node_id, vmid, name, status, pve_member, cores, memory_mb, disk_gb, ip_address, tags, updated_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'',$10,$11)
 			ON CONFLICT (tenant_id, node_id, vmid) DO UPDATE SET name=EXCLUDED.name,
 			  status=EXCLUDED.status, pve_member=EXCLUDED.pve_member, cores=EXCLUDED.cores,
-			  memory_mb=EXCLUDED.memory_mb, disk_gb=EXCLUDED.disk_gb, updated_at=EXCLUDED.updated_at
+			  memory_mb=EXCLUDED.memory_mb, disk_gb=EXCLUDED.disk_gb, tags=EXCLUDED.tags, updated_at=EXCLUDED.updated_at
 			RETURNING id, (xmax = 0) AS inserted`,
-			tenantID, nodeID, vm.VMID, vm.Name, vm.Status, vm.Node, vm.MaxCPU, memMB, diskGB, now).
+			tenantID, nodeID, vm.VMID, vm.Name, vm.Status, vm.Node, vm.MaxCPU, memMB, diskGB, vm.Tags, now).
 			Scan(&id, &insertedOne)
 		if err != nil {
 			return inserted, updated, err

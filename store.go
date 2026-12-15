@@ -139,13 +139,14 @@ type Node struct {
 	Status    string `json:"status"`
 	CoreCount int    `json:"core_count"`
 	// secrets never leave this struct sealed-side
-	TokenID    string     `json:"-"`
-	Secret     string     `json:"-"` // stored sealed in prod
-	NodeType   string     `json:"node_type"`
-	BMCUser    string     `json:"-"`
-	BMCPass    string     `json:"-"`
-	LastSync   *time.Time `json:"last_sync,omitempty"`
-	PveVersion string     `json:"pve_version,omitempty"`
+	TokenID      string     `json:"-"`
+	Secret       string     `json:"-"` // stored sealed in prod
+	NodeType     string     `json:"node_type"`
+	ParentServer string     `json:"parent_server"`
+	BMCUser      string     `json:"-"`
+	BMCPass      string     `json:"-"`
+	LastSync     *time.Time `json:"last_sync,omitempty"`
+	PveVersion   string     `json:"pve_version,omitempty"`
 }
 
 func (s *Store) NodeAdd(tenantID int64, name, host, tokenID, secret string) (int64, error) {
@@ -169,7 +170,7 @@ func (s *Store) NodeAddBMC(tenantID int64, name, bmcHost, bmcUser, bmcPass, pare
 }
 
 func (s *Store) NodeList(tenantID int64) ([]Node, error) {
-	rows, err := s.db.Query(`SELECT id, name, host, status, core_count, node_type, pve_version, last_sync FROM nodes WHERE tenant_id=$1 ORDER BY id`, tenantID)
+	rows, err := s.db.Query(`SELECT id, name, host, status, COALESCE(core_count,0), node_type, COALESCE(pve_version,''), last_sync, COALESCE(parent_server,'') FROM nodes WHERE tenant_id=$1 ORDER BY id`, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +178,7 @@ func (s *Store) NodeList(tenantID int64) ([]Node, error) {
 	var out []Node
 	for rows.Next() {
 		var n Node
-		if err := rows.Scan(&n.ID, &n.Name, &n.Host, &n.Status, &n.CoreCount, &n.NodeType, &n.PveVersion, &n.LastSync); err != nil {
+		if err := rows.Scan(&n.ID, &n.Name, &n.Host, &n.Status, &n.CoreCount, &n.NodeType, &n.PveVersion, &n.LastSync, &n.ParentServer); err != nil {
 			return nil, err
 		}
 		n.TenantID = tenantID

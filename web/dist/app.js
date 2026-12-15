@@ -233,24 +233,47 @@ ${s.map((x) => {
 views.nodes = async () => {
   const d = await api("/api/nodes");
   const n = d.nodes || [];
+  const px = n.filter((x) => x.node_type !== "bmc");
+  const bmc = n.filter((x) => x.node_type === "bmc");
   return `
-<div class="pagehead"><div><h1>Nodes</h1><p class="ph-sub">Proxmox- en BMC-koppelingen</p></div></div>
+<div class="pagehead"><div><h1>Nodes</h1><p class="ph-sub">${px.length} Proxmox + ${bmc.length} BMC/IPMI</p></div></div>
 <div class="card">
-  <h2>＋ Node koppelen</h2>
+  <h2>＋ Proxmox-node</h2>
   <form id="f-node" class="grid">
     <div><label>Naam</label><input name="name" required placeholder="pve03"></div>
     <div><label>Host (ip:8006)</label><input name="host" required placeholder="10.0.0.5:8006"></div>
-    <div><label>Token ID (PVE)</label><input name="token_id" placeholder="root@pam!ivbmanager"></div>
-    <div><label>Token Secret (PVE)</label><input name="secret" type="password" autocomplete="off"></div>
-    <div class="span2"><button>＋ Node toevoegen</button>
-    <span class="hint">🔒 Voor BMC/IPMI: geef bmc_user + bmc_pass (alleen privé-IP's; publieke BMC's worden geweigerd)</span></div>
+    <div><label>Token ID</label><input name="token_id" placeholder="root@pam!ivbmanager"></div>
+    <div><label>Token Secret</label><input name="secret" type="password" autocomplete="off"></div>
+    <div class="span2"><button>+ Toevoegen</button></div>
+  </form>
+</div>
+<div class="card">
+  <h2>＋ IPMI / BMC</h2>
+  <form id="f-bmc" class="grid">
+    <div><label>Naam</label><input name="name" required placeholder="dedi-r630-01"></div>
+    <div><label>BMC-host (privé-IP)</label><input name="host" required placeholder="10.0.10.55"></div>
+    <div><label>Gebruiker</label><input name="bmc_user" required autocomplete="off"></div>
+    <div><label>Wachtwoord</label><input name="bmc_pass" required type="password" autocomplete="off"></div>
+    <div><label>Server-label</label><input name="parent_server" placeholder="r630 rack 4"></div>
+    <div class="span2"><button>+ Toevoegen</button><span class="hint">🔒 alleen privé-IP's; publieke BMC's worden geweigerd.</span></div>
   </form>
 </div>
 <div class="card nopad"><div class="tscroll"><table>
-<thead><tr><th>Naam</th><th>Type</th><th>Host</th><th>Status</th><th>PVE-versie</th><th>Laatste sync</th></tr></thead>
-<tbody>${n.map((x) => `
+<thead><tr><th>Naam</th><th>Type</th><th>Host</th><th>Status</th><th>Info</th><th>Laatste sync</th><th>Acties</th></tr></thead>
+<tbody>${n.map((x) => x.node_type === "bmc" ? `
+<tr><td class="tdname">${esc(x.name)}</td><td><span class="typechip">ipmi</span></td><td class="mono">${esc(x.host)}</td>
+<td>${pill(x.status)}</td><td class="mono mut">${esc(x.parent_server || "—")}</td><td class="mono mut">${esc(x.last_sync || "nog niet")}</td>
+<td class="actions"><button class="mini" data-bmc="${x.id}" data-bmcact="status">status</button>
+<button class="mini" data-bmc="${x.id}" data-bmcact="power-on">on</button>
+<button class="mini warnm" data-bmc="${x.id}" data-bmcact="power-off">off</button>
+<button class="mini warnm" data-bmc="${x.id}" data-bmcact="power-cycle">cycle</button>
+<button class="mini" data-bmc="${x.id}" data-bmcact="sensors">sensors</button>
+<button class="mini" data-bmc="${x.id}" data-bmcact="sdr">sdr</button>
+<button class="mini" data-bmcdel="${x.id}" title="verwijderen">✕</button></td></tr>
+<tr><td colspan="7" id="bmc-out-${x.id}" class="mono mut" style="white-space:pre-wrap;font-size:11.5px"></td></tr>` : `
 <tr><td class="tdname">${esc(x.name)}</td><td><span class="typechip">${esc(x.node_type)}</span></td><td class="mono">${esc(x.host)}</td>
-<td>${pill(x.status)}</td><td class="mono">${esc(x.pve_version || "—")}</td><td class="mono mut">${esc(x.last_sync || "nog niet")}</td></tr>`).join("") || `<tr><td colspan="6" class="empty">Nog geen nodes gekoppeld</td></tr>`}</tbody></table></div></div>`;
+<td>${pill(x.status)}</td><td class="mono">${esc(x.pve_version || "—")}</td><td class="mono mut">${esc(x.last_sync || "nog niet")}</td>
+<td class="actions"><button class="mini" data-sync="${x.id}">sync</button><button class="mini" data-nodedel="${x.id}" title="verwijderen">✕</button></td></tr>`).join("") || `<tr><td colspan="7" class="empty">Nog geen nodes gekoppeld</td></tr>`}</tbody></table></div></div>`;
 };
 
 views.licentie = async () => {
@@ -556,6 +579,48 @@ function bindRoute(route) {
       } catch (err) { toast(err.message, "bad"); }
     };
   }
+  if (route === "nodes") {
+    const bindNodes = () => {
+      const fn = $("#f-node");
+      if (fn) fn.onsubmit = async (e) => {
+        e.preventDefault();
+        const f = new FormData(e.target);
+        try { await api("/api/nodes", { method: "POST", body: JSON.stringify({ name: f.get("name"), host: f.get("host"), token_id: f.get("token_id"), secret: f.get("secret") }) }); toast("Node gekoppeld", "ok"); render(); }
+        catch (err) { toast(err.message, "bad"); }
+      };
+      const fb = $("#f-bmc");
+      if (fb) fb.onsubmit = async (e) => {
+        e.preventDefault();
+        const f = new FormData(e.target);
+        try { await api("/api/nodes", { method: "POST", body: JSON.stringify({ name: f.get("name"), host: f.get("host"), bmc_user: f.get("bmc_user"), bmc_pass: f.get("bmc_pass"), parent_server: f.get("parent_server") }) }); toast("BMC gekoppeld", "ok"); render(); }
+        catch (err) { toast(err.message, "bad"); }
+      };
+      $$("#view [data-sync]").forEach((b) => b.onclick = async () => {
+        try { const r = await api("/api/nodes/sync", { method: "POST", body: JSON.stringify({ node_id: Number(b.dataset.sync) }) }); toast(`sync ${r.node}: ${r.vms_inserted} nieuw, ${r.vms_updated} bijgewerkt`, "ok"); render(); }
+        catch (e2) { toast(e2.message, "bad"); }
+      });
+      $$("#view [data-nodedel]").forEach((b) => b.onclick = async () => { if (confirm("Node verwijderen?")) { try { await api("/api/nodes", { method: "DELETE", body: JSON.stringify({ id: Number(b.dataset.nodedel) }) }); toast("Node verwijderd", "ok"); render(); } catch (e2) { toast(e2.message, "bad"); } } });
+      $$("#view [data-bmcact]").forEach((b) => b.onclick = async () => {
+        const act2 = b.dataset.bmcact;
+        b.disabled = true;
+        const out = $("#bmc-out-" + b.dataset.bmc);
+        try {
+          const r = await api("/api/bmc/action", { method: "POST", body: JSON.stringify({ node_id: Number(b.dataset.bmc), action: act2 }) });
+          const txt = String(r.output || r.power || r.ok || JSON.stringify(r)).slice(0, 400);
+          if (out) out.textContent = act2 + ": " + txt;
+          toast(`BMC ${act2} ✓`, "ok");
+        } catch (e2) {
+          const errTxt = String(e2.message || JSON.stringify(e2)).slice(0, 300);
+          if (out) out.textContent = act2 + " ✗: " + errTxt;
+          toast(`${act2}: ${e2.message}`, "bad");
+        }
+        b.disabled = false;
+      });
+      $$("#view [data-bmcdel]").forEach((b) => b.onclick = async () => { if (confirm("BMC verwijderen?")) { try { await api("/api/nodes", { method: "DELETE", body: JSON.stringify({ id: Number(b.dataset.bmcdel) }) }); toast("BMC verwijderd", "ok"); render(); } catch (e2) { toast(e2.message, "bad"); } } });
+    };
+    bindNodes();
+    return;
+  }
   if (route === "team") {
     $("#f-team").onsubmit = async (e) => {
       e.preventDefault();
@@ -619,16 +684,6 @@ function bindRoute(route) {
     });
   }
   if (route === "servers") bindServers();
-  if (route === "nodes") {
-    $("#f-node").onsubmit = async (e) => {
-      e.preventDefault();
-      const f = new FormData(e.target);
-      try {
-        await api("/api/nodes", { method: "POST", body: JSON.stringify({ name: f.get("name"), host: f.get("host"), token_id: f.get("token_id"), secret: f.get("secret"), bmc_user: f.get("bmc_user") || "", bmc_pass: f.get("bmc_pass") || "" }) });
-        toast("Node toegevoegd", "ok"); render();
-      } catch (err) { toast(err.message, "bad"); }
-    };
-  }
   if (route === "licentie") {
     $("#f-lic").onsubmit = async (e) => {
       e.preventDefault();

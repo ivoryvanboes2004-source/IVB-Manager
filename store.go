@@ -317,7 +317,7 @@ func (s *Store) TenantLicense(tenantID int64) (Tenant, error) {
 func (s *Store) tenantLicenseImpl(tenantID int64) (Tenant, error) {
 	var t Tenant
 	var paidUntil sql.NullTime
-	err := s.db.QueryRow(`SELECT id, name, status, instance_key, nodes_limit, paid_until, price_per_node, currency FROM tenants WHERE id=$1`, tenantID).
+	err := s.db.QueryRow(`SELECT id, name, status, COALESCE(instance_key,''), nodes_limit, paid_until, price_per_node, currency FROM tenants WHERE id=$1`, tenantID).
 		Scan(&t.ID, &t.Name, &t.Status, &t.InstanceKey, &t.NodesLimit, &paidUntil, &t.PricePerNode, &t.Currency)
 	if paidUntil.Valid {
 		t.PaidUntil = paidUntil.Time

@@ -92,7 +92,7 @@ CREATE INDEX IF NOT EXISTS idx_servers_node   ON servers(node_id);
 CREATE TABLE IF NOT EXISTS rdns_history (
   id          BIGSERIAL PRIMARY KEY,
   tenant_id   BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-  server_id   BIGINT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+  server_id   BIGINT REFERENCES servers(id) ON DELETE SET NULL,
   ip          TEXT NOT NULL,
   hostname    TEXT NOT NULL DEFAULT '',
   action      TEXT NOT NULL DEFAULT 'set',

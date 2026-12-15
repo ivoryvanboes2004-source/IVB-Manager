@@ -235,34 +235,43 @@ views.rdns = async () => {
   const E = d.entries || [];
   const zones = d.zones || [];
   const hist = d.history || [];
-  const rows = [...E].sort((a, b) => {
-    const pa = a.ip.split("."), pb = b.ip.split(".");
-    for (let i = 0; i < 4; i++) { if (+pa[i] !== +pb[i]) return +pa[i] - +pb[i]; }
-    return 0;
-  });
   const zoneGroups = {};
-  rows.forEach((e) => { const p = e.ip.split("."); const z = p.length === 4 ? p.slice(0, 3).join(".") : "onbekend"; (zoneGroups[z] = zoneGroups[z] || []).push(e); });
-  const fmtPtr = (e) => e.rdns ? esc(e.rdns) : `<span class="mut2">— (geen PTR)</span>`;
-  const ptrCell = (e) => `<td><span class="mono">${fmtPtr(e)}</span> <button class="mini rdnsedit" data-id="${e.server_id}" data-ip="${esc(e.ip)}" data-rdns="${esc(e.rdns || "")}" title="Wijzigen"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>${e.in_powerdns ? `<span class="rdns-tag ok">PDNS</span>` : `<span class="rdns-tag">lokaal</span>`}</td>`;
+  E.forEach((e) => { const z = e.zone || "onbekend"; (zoneGroups[z] = zoneGroups[z] || []).push(e); });
+  const zShort = (z) => {
+    if (z.endsWith(".in-addr.arpa.")) return z.slice(0, -14) + "/24";
+    if (z.endsWith(".ip6.arpa.")) {
+      const nib = z.slice(0, -10).split(".");
+      const hx = nib.join(""); // low->high
+      // eerste groepen: herconstrueer hex van de zone → hextets
+      const full = hx.split("").reverse().join("");
+      if (full.length === 12) {
+        const gw = (i) => parseInt(full.slice(i, i + 4), 16).toString(16);
+        return `${gw(0)}:${gw(4)}:${gw(8)}::/48`;
+      }
+      return z;
+    }
+    return z;
+  };
+  const ptrCell = (e) => `<td><span class="mono">${e.rdns ? esc(e.rdns) : '<span class="mut2">— (geen PTR)</span>'}</span> <button class="mini rdnsfree" data-ip="${esc(e.ip)}" data-rdns="${esc(e.rdns || "")}" title="Wijzigen"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>${e.in_powerdns ? `<span class="rdns-tag ok">PDNS</span>` : `<span class="rdns-tag">lokaal</span>`}</td>`;
   return `
 <div class="pagehead">
-  <div><h1>rDNS / PTR-beheer</h1><p class="ph-sub">${E.length} IP's met PTR-rijen · ${zones.map((z) => `${esc(z.zone)} (${z.count})`).join(" · ")}</p></div>
+  <div><h1>rDNS / PTR-beheer</h1><p class="ph-sub">${E.length} records uit PowerDNS ${zones.map((z) => `· ${esc(zShort(z.zone))} (${z.count})`).join(" ")}</p></div>
   <a class="c-btn sec" href="https://www.cloudflare.com/inspectdomain/" target="_blank" rel="noopener">Wereldcheck ↗</a>
 </div>
-<div class="rdns-notice">Zones lopen via de PowerDNS-master (ns1/ns2.ivb-netwerk.nl). De IPXO-delegatie (owner-stap in de IPXO-portal) stuurt wereldwijde queries hiernaartoe.</div>
+<div class="rdns-notice">Bron van waarheid: PowerDNS (ns1/ns2.ivb-netwerk.nl) — elk IP in de zones is hier vrij aanpasbaar, ook zonder VPS (ideaal voor GRE/WG-tunnels). De IPXO-delegatie (owner-stap in de IPXO-portal) stuurt wereldwijde reverse-queries hiernaartoe.</div>
 ${Object.keys(zoneGroups).sort().map((z) => `
 <div class="zone-block">
-  <div class="zone-head"><h3>${esc(z)}.0/24</h3><span class="mut">${zoneGroups[z].length} adressen</span></div>
+  <div class="zone-head"><h3>${esc(zShort(z))}</h3><span class="mut">${zoneGroups[z].length} PTR-records</span></div>
   <div class="card table-wrap"><table class="t">
-    <thead><tr><th>IP</th><th>VPS</th><th>Status</th><th>PTR-record</th><th></th></tr></thead>
+    <thead><tr><th>IP</th><th>Host</th><th>VPS</th><th>Status</th><th>PTR-record</th></tr></thead>
     <tbody>
     ${zoneGroups[z].map((e) => `
       <tr>
         <td><span class="mono">${esc(e.ip)}</span></td>
-        <td>${esc(e.name || "vm-" + e.vmid)} <span class="mut2">#${e.vmid}${e.node ? " · " + esc(e.node) : ""}</span></td>
-        <td>${pill(e.status)}</td>
+        <td>${e.rdns ? `<span class="mono">${esc(e.rdns)}</span>` : `<span class="mut2">(geen pointer)</span>`}</td>
+        <td>${e.server_id ? `${esc(e.name || "vm-" + e.vmid)} <span class="mut2">#${e.vmid}${e.node ? " · " + esc(e.node) : ""}</span>` : `<span class="mut2">— (vrij IP)</span>`}</td>
+        <td>${e.status ? pill(e.status) : `<span class="mut2">—</span>`}</td>
         ${ptrCell(e)}
-        <td></td>
       </tr>`).join("")}
     </tbody>
   </table></div>
@@ -830,15 +839,15 @@ function bindRoute(route) {
 }
 
 function bindRdns() {
-  $$("#view .rdnsedit").forEach((b) => b.onclick = async () => {
+  $$("#view .rdnsfree").forEach((b) => b.onclick = async () => {
     const cur = b.dataset.rdns || "";
-    const h = prompt(`rDNS voor ${b.dataset.ip}\n(leeg = wissen → default hosted-by PTR):`, cur);
+    const h = prompt(`PTR voor ${b.dataset.ip}\n(leeg = wissen → default hosted-by PTR):`, cur);
     if (h === null) return;
     try {
-      const r = await api("/api/servers/rdns", { method: "POST", body: JSON.stringify({ server_id: Number(b.dataset.id), hostname: h.trim() }) });
+      const r = await api("/api/rdns/set", { method: "POST", body: JSON.stringify({ ip: b.dataset.ip, hostname: h.trim() }) });
       toast(`rDNS ${r.ip} → ${r.rdns}`, "ok");
       render();
-    } catch (e) { toast(e.message, "bad"); }
+    } catch (e) { toast(e.message || "rDNS-wijziging mislukt", "err"); }
   });
 }
 function bindServerDetail() {

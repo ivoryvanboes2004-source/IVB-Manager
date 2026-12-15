@@ -303,6 +303,7 @@ type RdnsEntry struct {
 	Rdns       string `json:"rdns"`
 	Status     string `json:"status"`
 	InPowerDNS bool   `json:"in_powerdns"`
+	Zone       string `json:"zone"`
 }
 
 // RdnsOverview: alle rDNS-rijen voor een tenant, gegroepeerd per /24-zone.
@@ -329,10 +330,42 @@ func (s *Store) RdnsOverview(tenantID int64) ([]RdnsEntry, error) {
 	return out, rows.Err()
 }
 
-// RdnsHistoryAdd: log een rDNS-wijziging.
+// RdnsHistoryAdd: log een rDNS-wijziging (serverID 0 = vrije IP / subnetbreed).
 func (s *Store) RdnsHistoryAdd(tenantID, serverID int64, ip, hostname, action string) {
+	// 0 = geen server (vrij IP / subnet) → NULL i.p.v. FK-violatie
+	if serverID == 0 {
+		_, _ = s.dbExec(`INSERT INTO rdns_history (tenant_id, server_id, ip, hostname, action) VALUES ($1,NULL,$2,$3,$4)`,
+			tenantID, ip, strings.ToLower(hostname), action)
+		return
+	}
 	_, _ = s.dbExec(`INSERT INTO rdns_history (tenant_id, server_id, ip, hostname, action) VALUES ($1,$2,$3,$4,$5)`,
 		tenantID, serverID, ip, strings.ToLower(hostname), action)
+}
+
+// RdnsIPIndex: ip → server-informatie (voor het koppelen van zone-rijen aan VM's).
+func (s *Store) RdnsIPIndex(tenantID int64) (map[string]RdnsEntry, error) {
+	rows, err := s.db.Query(`
+		SELECT sv.id, sv.vmid, COALESCE(sv.name,''), COALESCE(sv.pve_member,''),
+		       COALESCE(NULLIF(sv.ip_address,''), split_part(COALESCE(sv.tags,''), ' ', 1)),
+		       '', COALESCE(sv.status,'')
+		FROM servers sv
+		WHERE sv.tenant_id=$1`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]RdnsEntry{}
+	for rows.Next() {
+		var e RdnsEntry
+		if err := rows.Scan(&e.ServerID, &e.VmID, &e.Name, &e.Node, &e.IP, &e.Rdns, &e.Status); err != nil {
+			return nil, err
+		}
+		if e.IP != "" && strings.Contains(e.IP, ".") || strings.Contains(e.IP, ":") {
+			ip := strings.TrimSpace(e.IP)
+			out[ip] = e
+		}
+	}
+	return out, rows.Err()
 }
 
 // RdnsHistoryList: laatste N rDNS-mutaties van een tenant.

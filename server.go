@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -138,6 +142,7 @@ func (s *Server) routes() {
 
 	// rdns-pagina (subnet-overzicht)
 	s.mux.HandleFunc("/api/rdns/overview", s.handleRdnsOverview)
+	s.mux.HandleFunc("/api/rdns/set", s.handleRdnsSet)
 	s.mux.HandleFunc("/api/rdns/history", s.handleRdnsHistory)
 	s.mux.HandleFunc("/api/servers/live", s.handleServerLive)
 	s.mux.HandleFunc("/api/servers/samples", s.handleServerSamples)
@@ -751,15 +756,15 @@ type ServerLive struct {
 
 // pveVmCurrent: PVE-status/current-response (velden zoals PVE stuurt).
 type pveVmCurrent struct {
-	Status   string  `json:"status"`
-	CPU      float64 `json:"cpu"`
-	Mem      int64   `json:"mem"`
-	MaxMem   int64   `json:"maxmem"`
-	Uptime   int64   `json:"uptime"`
-	NetIn    int64   `json:"netin"`
-	NetOut   int64   `json:"netout"`
-	MaxDisk  int64   `json:"maxdisk"`
-	Disk     int64   `json:"disk"`
+	Status  string  `json:"status"`
+	CPU     float64 `json:"cpu"`
+	Mem     int64   `json:"mem"`
+	MaxMem  int64   `json:"maxmem"`
+	Uptime  int64   `json:"uptime"`
+	NetIn   int64   `json:"netin"`
+	NetOut  int64   `json:"netout"`
+	MaxDisk int64   `json:"maxdisk"`
+	Disk    int64   `json:"disk"`
 }
 
 // ServerMetricsLive: PVE-live-cijfers (qemu, lxc-fallback) voor één server.
@@ -821,22 +826,89 @@ func (s *Server) ServerMetricsLive(tenantID, serverID int64) (ServerLive, error)
 	return out, nil
 }
 
-// handleRdnsOverview: alle rDNS-rijen (tenant) + gegroepeerde /24-zones + PowerDNS-status.
+// pdnsIPToName: IP → volledige PTR-recordnaam (A en AAAA).
+func pdnsIPToName(ip string) string {
+	if v4 := net.ParseIP(ip).To4(); v4 != nil {
+		return fmt.Sprintf("%d.%d.%d.%d.in-addr.arpa.", v4[3], v4[2], v4[1], v4[0])
+	}
+	v6 := net.ParseIP(ip)
+	if v6 == nil {
+		return ""
+	}
+	full := expandIPv6(v6) // 32 hex-nibbles
+	if len(full) != 32 {
+		return ""
+	}
+	nib := make([]byte, 63)
+	for i := 0; i < 32; i++ {
+		nib[i*2] = full[31-i]
+		if i < 31 {
+			nib[i*2+1] = '.'
+		}
+	}
+	return string(nib) + ".ip6.arpa."
+}
+
+// expandIPv6: volledige 4-hextet-achtige expansie ("2a13:9500:1e2:2::10" → "2a13950001e200020000000000000010").
+func expandIPv6(ip net.IP) string {
+	// Gebruik netip? eenvoudiger: handmatig via ip.To16() en big-endian hex
+	b := ip.To16()
+	if b == nil {
+		return ""
+	}
+	return hex.EncodeToString(b)
+}
+
+// ptrZoneForIP: zone-naam + of we hem beheren (/24 voor v4, /48 voor v6).
+func ptrZoneForIP(ip string) (string, bool) {
+	v4 := net.ParseIP(ip).To4()
+	if v4 != nil {
+		return fmt.Sprintf("%d.%d.%d.in-addr.arpa.", v4[2], v4[1], v4[0]), true
+	}
+	v6 := net.ParseIP(ip)
+	if v6 == nil || v6.To4() != nil {
+		return "", false
+	}
+	full := expandIPv6(v6)
+	if len(full) != 32 {
+		return "", false
+	}
+	// eerste 12 nibbles (hoog → laag) omgedraaid → dotted nibble-zone (/48)
+	rev := make([]byte, 23) // 12 nibbles + 11 punten
+	for i := 0; i < 12; i++ {
+		rev[i*2] = full[11-i]
+		if i < 11 {
+			rev[i*2+1] = '.'
+		}
+	}
+	return string(rev) + ".ip6.arpa.", true
+}
+
+// handleRdnsOverview: zone-gedreven rDNS-scherm — PowerDNS-zones zijn de bron van waarheid.
+// Elke PTR-rij uit elke beheerde zone komt in beeld (met of zonder gekoppelde VM), plus vrije IP's,
+// klaar voor GRE/WG-tunnel-endpoints die nog geen VM hebben.
 func (s *Server) handleRdnsOverview(w http.ResponseWriter, r *http.Request) {
 	uc := authRequired(s, w, r)
 	if uc == nil {
 		return
 	}
-	entries, err := s.store.RdnsOverview(uc.TenantID)
+	zones, err := s.pdnsZones()
+	if err != nil {
+		jsonErr(w, 502, "powerdns onbereikbaar: "+err.Error())
+		return
+	}
+	vms, err := s.store.RdnsIPIndex(uc.TenantID)
 	if err != nil {
 		jsonErr(w, 500, err.Error())
 		return
 	}
-	// PowerDNS-waarheid per rij (alleen rijen binnen de eigen zone)
-	ipMap := map[string]string{} // ip → ptr-content
-	zone := "83.23.89.in-addr.arpa."
-	var zoneRaw json.RawMessage
-	if err := s.pdnsGetRaw("/servers/localhost/zones/"+zone, &zoneRaw); err == nil {
+	out := []RdnsEntry{}
+	zl := []map[string]any{}
+	for _, zone := range zones {
+		var raw json.RawMessage
+		if err := s.pdnsGetRaw("/servers/localhost/zones/"+url.PathEscape(zone), &raw); err != nil {
+			continue
+		}
 		var zf struct {
 			Rrsets []struct {
 				Name    string `json:"name"`
@@ -847,53 +919,128 @@ func (s *Server) handleRdnsOverview(w http.ResponseWriter, r *http.Request) {
 				} `json:"records"`
 			} `json:"rrsets"`
 		}
-		if json.Unmarshal(zoneRaw, &zf) == nil {
-			for _, rr := range zf.Rrsets {
-				if rr.Type != "PTR" || len(rr.Records) == 0 {
-					continue
-				}
-				// 16.83.23.89.in-addr.arpa. → "89.23.83.16"
-				parts := strings.Split(strings.TrimSuffix(rr.Name, "."), ".")
-				if len(parts) == 7 { // nib.host.host.host.83+2+89.in-addr? 89.83.23 in-addr → 4 delen + in-addr + arpa
-					// name = "<last>.<z2>.<z1>.<z0>.in-addr.arpa." met zone 83.23.89.
-					if strings.HasSuffix(rr.Name, zone) {
-						oct := parts[0]
-						ipMap["89.23.83."+oct] = rr.Records[0].Content
-					}
+		if json.Unmarshal(raw, &zf) != nil {
+			continue
+		}
+		count := 0
+		for _, rr := range zf.Rrsets {
+			if rr.Type != "PTR" {
+				continue
+			}
+			content := ""
+			for _, rec := range rr.Records {
+				if !rec.Disabled && rec.Content != "" {
+					content = rec.Content
+					break
 				}
 			}
+			ip := ptrNameToIP(rr.Name, zone)
+			if ip == "" {
+				continue
+			}
+			count++
+			e := RdnsEntry{IP: ip, Rdns: strings.TrimSuffix(content, "."), InPowerDNS: true, Zone: zone}
+			if vm, ok := vms[ip]; ok {
+				e.ServerID, e.VmID, e.Name, e.Node, e.Status = vm.ServerID, vm.VmID, vm.Name, vm.Node, vm.Status
+			}
+			out = append(out, e)
 		}
+		zl = append(zl, map[string]any{"zone": zone, "count": count})
 	}
-	for i := range entries {
-		e := &entries[i]
-		if pdnsPtr, ok := ipMap[e.IP]; ok {
-			e.InPowerDNS = true
-			if e.Rdns == "" && pdnsPtr != "hosted-by.ivb-netwerk.nl." {
-				e.Rdns = strings.TrimSuffix(pdnsPtr, ".")
+	// Vrij beheerbaar IP's ( GRE/WG-endpoints nog zonder VM) toevoegen
+	for ip, vm := range vms {
+		zone, ok := ptrZoneForIP(ip)
+		if !ok {
+			continue
+		}
+		found := false
+		for _, e := range out {
+			if e.IP == ip {
+				found = true
+				break
 			}
 		}
-		// alleen rijen in de eigen /24
-		if !strings.HasSuffix(e.IP, ".89") && !strings.HasPrefix(e.IP, "89.23.83.") {
-			// andere ranges (publiek/privé) tonen we, maar zonder PowerDNS-claim
-			e.InPowerDNS = e.InPowerDNS
+		if !found {
+			out = append(out, RdnsEntry{IP: ip, ServerID: vm.ServerID, VmID: vm.VmID, Name: vm.Name, Node: vm.Node, Status: vm.Status, Zone: zone})
 		}
 	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i].IP, out[j].IP
+		af, bf := net.ParseIP(a), net.ParseIP(b)
+		if af != nil && bf != nil {
+			return bytes.Compare(af.To16(), bf.To16()) < 0
+		}
+		return a < b
+	})
 	hist, _ := s.store.RdnsHistoryList(uc.TenantID, 25)
-	zones := map[string]int{}
-	for _, e := range entries {
-		p := strings.Split(e.IP, ".")
-		if len(p) == 4 {
-			zones[p[0]+"."+p[1]+"."+p[2]+".0/24"]++
-		}
-	}
-	zl := []map[string]any{}
-	for z, n := range zones {
-		zl = append(zl, map[string]any{"zone": z, "count": n})
-	}
-	jsonOK(w, map[string]any{"entries": entries, "zones": zl, "history": hist})
+	jsonOK(w, map[string]any{"entries": out, "zones": zl, "history": hist, "pdns_ok": true})
 }
 
-// pdnsGetRaw: GET rrsets van een zone via de tunnel.
+// pdnsZones: alle reverse-zonennamen die PowerDNS serveert (in-addr.arpa + ip6.arpa).
+func (s *Server) pdnsZones() ([]string, error) {
+	var raw json.RawMessage
+	if err := s.pdnsGetRaw("/servers/localhost/zones", &raw); err != nil {
+		return nil, err
+	}
+	var zs []struct {
+		Name string `json:"name"`
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(raw, &zs); err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, z := range zs {
+		if strings.HasSuffix(z.Name, ".in-addr.arpa.") || strings.HasSuffix(z.Name, ".ip6.arpa.") {
+			out = append(out, z.Name)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// ptrNameToIP: PTR-recordnaam + zone → IP (v4 en v6).
+func ptrNameToIP(name, zone string) string {
+	z := strings.TrimSuffix(zone, ".")
+	n := strings.TrimSuffix(name, ".")
+	if !strings.HasSuffix(n, z) {
+		return ""
+	}
+	rel := strings.TrimSuffix(n, z)
+	rel = strings.TrimSuffix(rel, ".") // linker punt van de overgebleven prefix
+	relParts := []string{}
+	if rel != "" {
+		relParts = strings.Split(rel, ".")
+	}
+	zp := strings.Split(z, ".")
+	if strings.HasSuffix(z, ".in-addr.arpa") {
+		// "83.23.89.in-addr.arpa" → 89.23.83.<rel>
+		if len(zp) != 5 || len(relParts) != 1 {
+			return ""
+		}
+		return zp[2] + "." + zp[1] + "." + zp[0] + "." + relParts[0]
+	}
+	// v6: zone = nibbles low→high + "ip6" + "arpa"
+	if len(zp) < 3 || zp[len(zp)-2] != "ip6" || zp[len(zp)-1] != "arpa" {
+		return ""
+	}
+	znib := zp[:len(zp)-2]
+	if len(relParts)+len(znib) != 32 {
+		return ""
+	}
+	all := append(append([]string{}, relParts...), znib...) // low→high
+	hx := make([]byte, 32)
+	for i := 0; i < 32; i++ {
+		hx[i] = all[31-i][0]
+	}
+	raw, err := hex.DecodeString(string(hx))
+	if err != nil || len(raw) != 16 {
+		return ""
+	}
+	return net.IP(raw).String()
+}
+
+// pdnsGetRaw: GET via de PowerDNS-tunnel (path wordt URL-escaped gebruikt door de aanroeper).
 func (s *Server) pdnsGetRaw(path string, out *json.RawMessage) error {
 	req, err := http.NewRequest("GET", pdnsBase+path, nil)
 	if err != nil {
@@ -1024,6 +1171,77 @@ func (s *Server) handleServerRdns(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.ServerSetRdns(uc.TenantID, in.ServerID, hostname)
 	s.store.RdnsHistoryAdd(uc.TenantID, in.ServerID, ip, hostname, "zet")
+	jsonOK(w, map[string]any{"ok": true, "ip": ip, "rdns": hostname})
+}
+
+// handleRdnsSet: PTR zetten/wissen op een willekeurig IP uit een beheerde zone (ook zonder VM).
+// Body: {"ip":"89.23.83.50","hostname":"tunnel01.ivb-netwerk.nl"} (hostname leeg = wissen).
+func (s *Server) handleRdnsSet(w http.ResponseWriter, r *http.Request) {
+	uc := authRequired(s, w, r)
+	if uc == nil {
+		return
+	}
+	if r.Method != http.MethodPost || !s.csrfCheck(r) {
+		jsonErr(w, http.StatusBadRequest, "POST + CSRF vereist")
+		return
+	}
+	var in struct {
+		IP       string `json:"ip"`
+		Hostname string `json:"hostname"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		jsonErr(w, http.StatusBadRequest, "ongeldige JSON")
+		return
+	}
+	ip := strings.TrimSpace(in.IP)
+	zone, ok := ptrZoneForIP(ip)
+	if !ok {
+		jsonErr(w, http.StatusBadRequest, "ongeldig IP")
+		return
+	}
+	var exists json.RawMessage
+	if err := s.pdnsGetRaw("/servers/localhost/zones/"+url.PathEscape(zone), &exists); err != nil {
+		jsonErr(w, 502, "powerdns-zone onbereikbaar: "+err.Error())
+		return
+	}
+	hostname := strings.ToLower(strings.TrimSpace(in.Hostname))
+	name := pdnsIPToName(ip)
+	if name == "" {
+		jsonErr(w, http.StatusBadRequest, "PTR-naam kon niet worden afgeleid")
+		return
+	}
+	if hostname == "" {
+		if err := pdnsRequest("/servers/localhost/zones/"+url.PathEscape(zone), "PATCH", map[string]any{
+			"rrsets": []map[string]any{{"name": name, "type": "PTR", "changetype": "REPLACE", "ttl": 3600, "records": []map[string]string{}}},
+		}); err != nil {
+			jsonErr(w, 502, err.Error())
+			return
+		}
+		var svID int64
+		_ = s.store.db.QueryRow(`SELECT id FROM servers WHERE tenant_id=$1 AND (ip_address=$2 OR split_part(tags,' ',1)=$2)`, uc.TenantID, ip).Scan(&svID)
+		if svID != 0 {
+			_ = s.store.ServerSetRdns(uc.TenantID, svID, "")
+		}
+		s.store.RdnsHistoryAdd(uc.TenantID, svID, ip, "", "wis")
+		jsonOK(w, map[string]any{"ok": true, "ip": ip, "rdns": "(default)"})
+		return
+	}
+	if !validDomain(hostname) {
+		jsonErr(w, http.StatusBadRequest, "ongeldige hostname (bijv. iets.ivb-netwerk.nl)")
+		return
+	}
+	if err := pdnsRequest("/servers/localhost/zones/"+url.PathEscape(zone), "PATCH", map[string]any{
+		"rrsets": []map[string]any{{"name": name, "type": "PTR", "changetype": "REPLACE", "ttl": 3600, "records": []map[string]any{{"content": strings.TrimSuffix(hostname, ".") + ".", "disabled": false}}}},
+	}); err != nil {
+		jsonErr(w, 502, err.Error())
+		return
+	}
+	var svID int64
+	_ = s.store.db.QueryRow(`SELECT id FROM servers WHERE tenant_id=$1 AND (ip_address=$2 OR split_part(tags,' ',1)=$2)`, uc.TenantID, ip).Scan(&svID)
+	if svID != 0 {
+		_ = s.store.ServerSetRdns(uc.TenantID, svID, hostname)
+	}
+	s.store.RdnsHistoryAdd(uc.TenantID, svID, ip, hostname, "zet")
 	jsonOK(w, map[string]any{"ok": true, "ip": ip, "rdns": hostname})
 }
 

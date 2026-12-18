@@ -1123,14 +1123,17 @@ function bindServers() {
     setTimeout(bvPrice, 60);
     const bvc = $("#bv-cancel");
     if (bvc) bvc.onclick = () => { location.hash = "#/cloud"; };
-    $("#pl-add").onclick = async () => {
+    const plAdd = $("#pl-add");
+    if (plAdd) plAdd.onclick = async () => {
       try {
         const r = await api("/api/vps/plans", { method: "POST", body: JSON.stringify({ action: "add", name: $("#pl-name").value.trim(), cores: Number($("#pl-cores").value||0), memory_mb: Number($("#pl-mem").value||0), disk_gb: Number($("#pl-disk").value||0), price_eur: Number($("#pl-price").value||0) }) });
         toast(`Pakket toegevoegd (id ${r.id})`, "ok");
         render();
       } catch (e) { toast(e.message, "bad"); }
     };
-    $("#bv-go").onclick = async () => {
+    const bvGo = $("#bv-go");
+    if (!bvGo) return;
+    bvGo.onclick = async () => {
       const payload = {
         job_type: "build",
         name: $("#bv-name").value.trim(),
@@ -1163,7 +1166,8 @@ function bindServers() {
         if (pv && r.pricing) pv.innerHTML = `Voorbeeld: 2 vCPU · 4 GB RAM · 40 GB · 1 IP = <b>€${(2*r.pricing.per_core + 4*r.pricing.per_gb_ram + 40*r.pricing.per_gb_disk + r.pricing.per_ip).toFixed(2).replace(".", ",")}/mnd</b>`;
       } catch (e) { toast(e.message, "bad"); }
     };
-    $("#ca-add").onclick = async () => {
+    const caAdd = $("#ca-add");
+    if (caAdd) caAdd.onclick = async () => {
       try {
         const r = await api("/api/cloud/accounts", { method: "POST", body: JSON.stringify({ action: "add", customer_id: Number($("#ca-cust").value || 0), max_cores: Number($("#ca-cores").value || 0), max_mem_mb: Number($("#ca-mem").value || 0), max_disk_gb: Number($("#ca-disk").value || 0), max_ips: Number($("#ca-ips").value || 0), note: $("#ca-note").value.trim() }) });
         toast(`Cloud-account aangemaakt (id ${r.id})`, "ok");
